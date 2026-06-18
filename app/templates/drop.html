@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}Drop Arsip · PKM Manager{% endblock %}
+{% block content %}
+<div class="page" style="max-width:880px;margin:0 auto">
+  {% if not me.name or me.name == '—' %}
+  <div class="banner" style="margin-bottom:14px">
+    ⚠️ Nama kamu belum diset. <a href="/team" style="font-weight:700">Isi namamu di Anggota</a> dulu biar arsipmu tercatat dengan benar.
+  </div>
+  {% else %}
+  <div style="display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text-3);margin-bottom:6px">
+    <span style="width:7px;height:7px;border-radius:50%;background:var(--ok)"></span> Masuk sebagai {{ me.name }}
+  </div>
+  {% endif %}
+  <h1>Halo {{ user_first or 'teman' }} 👋</h1>
+  <p class="lead">Drop berkas kegiatan atau nota di sini. Maintainer akan menariknya ke logbook — kamu nggak perlu buka Simbelmawa.</p>
+
+  <form method="post" action="/drop/submit" enctype="multipart/form-data" id="dropform">
+    <label class="dropzone" id="dz">
+      <input type="file" name="berkas" id="files" multiple hidden
+             accept="application/pdf,image/*,.docx" onchange="listFiles()">
+      <div class="ic">{% include "icons/upload.svg" %}</div>
+      <div style="font-size:14.5px;font-weight:600">Tarik &amp; lepas file ke sini</div>
+      <div class="muted" style="font-size:12px;margin-top:3px">atau klik untuk pilih · PDF, JPG, PNG, DOCX · maks 10 MB</div>
+      <div class="staged" id="staged"></div>
+    </label>
+
+    <details style="margin-top:10px">
+      <summary style="font-size:12.5px;color:var(--text-3);cursor:pointer;user-select:none">Tambah tanggal / catatan (opsional)</summary>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px">
+        <label class="field">Tanggal
+          <input type="date" name="tgl"></label>
+        <label class="field">Catatan singkat
+          <input type="text" name="note" placeholder="mis. beli sensor PM2.5 di Tokopedia"></label>
+      </div>
+    </details>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px">
+      <span class="muted" style="font-size:11.5px">Maintainer yang akan menarik ke tabel kegiatan atau keuangan.</span>
+      <button class="btn primary" id="submit-btn" disabled style="opacity:.45;cursor:not-allowed">Kirim ke maintainer →</button>
+    </div>
+  </form>
+
+  <h2 style="margin:26px 0 10px">Berkas kamu</h2>
+  <div class="tablewrap">
+    {% for a in my_arsip %}
+    <div style="display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--border)">
+      <div class="thumb" style="width:34px;height:34px;font-size:15px">{{ a.icon }}</div>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:13px;font-weight:600">{{ a.filename }}</div>
+        <div class="muted" style="font-size:11px">{{ a.jenis_label }} · {{ a.date }}</div>
+      </div>
+      <span class="chip {{ 'chip-synced' if a.processed else 'chip-pending' }}">
+        {{ 'Sudah di logbook' if a.processed else 'Menunggu diproses' }}</span>
+      {% if not a.processed %}
+      <form method="post" action="/arsip/{{ a.id }}/delete"
+            onsubmit="return confirm('Hapus berkas ini?')">
+        <button type="submit" class="iconbtn del" title="Hapus arsip">{% include "icons/x.svg" %}</button>
+      </form>
+      {% endif %}
+    </div>
+    {% else %}
+    <div class="muted" style="padding:24px;text-align:center;font-size:12.5px">Belum ada berkas yang kamu drop.</div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  function listFiles(){
+    const f = document.getElementById('files').files;
+    const box = document.getElementById('staged');
+    const btn = document.getElementById('submit-btn');
+    box.innerHTML = '';
+    for (const file of f){
+      const s = document.createElement('span');
+      s.textContent = '📎 ' + file.name;
+      box.appendChild(s);
+    }
+    if (f.length > 0) {
+      btn.disabled = false;
+      btn.style.opacity = '';
+      btn.style.cursor = '';
+    } else {
+      btn.disabled = true;
+      btn.style.opacity = '.45';
+      btn.style.cursor = 'not-allowed';
+    }
+  }
+
+  // juga aktifkan tombol saat drag-and-drop
+  const dz = document.getElementById('dz');
+  dz.addEventListener('drop', () => setTimeout(listFiles, 100));
+</script>
+{% endblock %}

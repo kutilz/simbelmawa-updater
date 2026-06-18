@@ -1,0 +1,54 @@
+<div class="scrim" onclick="document.getElementById('drawer-host').innerHTML=''"></div>
+<aside class="drawer">
+  <div class="dhead">
+    <div style="display:flex;align-items:center;gap:9px">
+      <div class="ai-ic">{% include "icons/sparkle.svg" %}</div>
+      <div>
+        <div style="font-size:14px;font-weight:700">Baca nota dengan AI</div>
+        <div class="muted" style="font-size:11px">{{ ai_label }} · selalu review sebelum simpan</div>
+      </div>
+    </div>
+    <button class="iconbtn" onclick="document.getElementById('drawer-host').innerHTML=''">{% include "icons/x.svg" %}</button>
+  </div>
+
+  <div class="dbody">
+    <div class="receipt">
+      <div class="paper">
+        <div class="st">{{ nota.store }}</div>
+        <div style="line-height:1.9;color:#444">
+          <div>{{ nota.keterangan }}</div>
+          <div style="display:flex;justify-content:space-between"><span>{{ nota.qty }} {{ nota.satuan }}</span><span>{{ nota.harga }}</span></div>
+          <div style="border-top:1px dashed #bbb;margin-top:6px;padding-top:6px;display:flex;justify-content:space-between;font-weight:700"><span>TOTAL</span><span>{{ nota.total }}</span></div>
+        </div>
+      </div>
+      <div class="muted" style="font-size:11px;margin-top:10px">📎 {{ file }}</div>
+    </div>
+
+    <div style="font-size:11px;font-weight:700;color:var(--text-2);text-transform:uppercase;letter-spacing:.05em;margin-bottom:10px">Hasil ekstraksi</div>
+    {% for f in nota.fields %}
+    <div class="field-ai">
+      <div style="min-width:0">
+        <div class="lab">{{ f.label }}</div>
+        <div class="val">{{ f.value }}</div>
+      </div>
+      <div class="conf"><small>yakin</small><b>{{ f.conf }}</b></div>
+    </div>
+    {% endfor %}
+
+    <form hx-post="/keuangan/{{ id_usulan }}/row/{{ row_id }}/nota/apply"
+          hx-target="#keu-table" hx-swap="outerHTML"
+          hx-on::after-request="document.getElementById('drawer-host').innerHTML=''"
+          style="display:flex;gap:9px;margin-top:16px">
+      <input type="hidden" name="keterangan" value="{{ nota.keterangan }}">
+      <input type="hidden" name="tgl" value="{{ nota.tgl }}">
+      <input type="hidden" name="satuan" value="{{ nota.satuan }}">
+      <input type="hidden" name="harga" value="{{ nota.harga }}">
+      <input type="hidden" name="qty" value="{{ nota.qty }}">
+      <input type="hidden" name="total" value="{{ nota.total }}">
+      <button type="button" class="btn ghost" style="flex:1"
+              onclick="document.getElementById('drawer-host').innerHTML=''">Batal</button>
+      <button class="btn ai" style="flex:2;justify-content:center">Terapkan ke baris →</button>
+    </form>
+    <p class="muted" style="font-size:11px;text-align:center;margin:12px 0 0">Baris ditandai <strong style="color:var(--ai)">perlu review</strong> sampai anggota mengonfirmasi.</p>
+  </div>
+</aside>

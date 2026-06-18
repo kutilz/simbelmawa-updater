@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Anggota · PKM Manager{% endblock %}
+{% block content %}
+<div class="page mid">
+  <h1>Anggota tim</h1>
+  <p class="lead">Satu workspace dibagi beberapa anggota. Satu orang jadi maintainer logbook; sisanya cukup drop arsip.</p>
+
+  <div class="cards2" style="grid-template-columns:1fr 1fr;margin-bottom:18px">
+    <div class="card">
+      <h2 style="margin-bottom:10px">Kamu masuk sebagai</h2>
+      {% if members %}
+      <form method="post" action="/whoami" style="display:flex;gap:8px">
+        <select name="member_id" style="flex:1">
+          {% for m in members %}
+          <option value="{{ m.id }}" {{ 'selected' if m.id==me.id }}>{{ m.name }} — {{ m.role }}</option>
+          {% endfor %}
+        </select>
+        <button class="btn primary sm">Ganti</button>
+      </form>
+      {% else %}
+      <p class="muted" style="font-size:12.5px">Belum ada anggota. Tambah namamu dulu di form di bawah ya 👇</p>
+      {% endif %}
+    </div>
+    <div class="card">
+      <h2 style="margin-bottom:10px">Proyek aktif</h2>
+      <form method="post" action="/use-project" style="display:flex;gap:8px">
+        <select name="id_usulan" class="proj" style="flex:1">
+          {% for p in projects %}
+          <option value="{{ p.id_usulan }}" {{ 'selected' if p.id_usulan==project.id_usulan }}>{{ p.judul[:42] }}</option>
+          {% endfor %}
+        </select>
+        <button class="btn primary sm">Pakai</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="cards2">
+    {% for m in member_rows %}
+    <div class="card">
+      <div style="display:flex;gap:13px;align-items:center;margin-bottom:10px">
+        <div class="avatar" style="width:46px;height:46px;font-size:17px;background:{{ m.color }}">{{ m.initials }}</div>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:14px;font-weight:700;display:flex;align-items:center;gap:7px">
+            {{ m.name }}{% if m.maintainer %}<span class="tag-maint">MAINTAINER</span>{% endif %}</div>
+          <div class="muted" style="font-size:12px">{{ m.role }}</div>
+          <div class="muted mono" style="font-size:11px;margin-top:3px">{{ m.contrib }} arsip dikirim</div>
+        </div>
+        <form method="post" action="/team/{{ m.id }}/delete" onsubmit="return confirm('Hapus anggota {{ m.name }}?')">
+          <button class="iconbtn del" title="Hapus">{% include "icons/x.svg" %}</button>
+        </form>
+      </div>
+      <form method="post" action="/team/{{ m.id }}/edit"
+            style="display:grid;grid-template-columns:1.4fr 1.4fr auto auto;gap:8px;align-items:end">
+        <label class="field" style="font-size:11px">Nama
+          <input name="name" value="{{ m.name }}" required></label>
+        <label class="field" style="font-size:11px">Peran
+          <input name="role" value="{{ m.role }}"></label>
+        <label class="field" style="flex-direction:row;align-items:center;gap:5px;font-size:11px;font-weight:600">
+          <input type="checkbox" name="maintainer" value="1" style="width:auto" {{ 'checked' if m.maintainer }}> Maintainer</label>
+        <button class="btn sm primary">Simpan</button>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h2 style="margin-bottom:12px">Tambah anggota</h2>
+    <form method="post" action="/team/add" style="display:grid;grid-template-columns:1.4fr 1.4fr auto auto;gap:10px;align-items:end">
+      <label class="field">Nama<input name="name" required></label>
+      <label class="field">Peran<input name="role" placeholder="Anggota · Teknis"></label>
+      <label class="field" style="flex-direction:row;align-items:center;gap:6px;font-weight:600">
+        <input type="checkbox" name="maintainer" value="1" style="width:auto"> Maintainer</label>
+      <button class="btn primary">+ Tambah</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

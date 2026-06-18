@@ -1,0 +1,97 @@
+<div id="keu-table" class="kegwrap" style="display:flex;gap:14px;align-items:flex-start">
+  <div class="tablewrap" style="flex:1;min-width:0">
+  <table>
+    <thead><tr>
+      <th style="width:118px">Tanggal</th>
+      <th>Keterangan</th>
+      <th style="width:75px">Satuan</th>
+      <th class="r" style="width:115px">Harga</th>
+      <th class="r" style="width:60px">Qty</th>
+      <th class="r" style="width:130px">Total</th>
+      <th style="width:170px">Nota &amp; status</th>
+      <th style="width:90px"></th>
+    </tr></thead>
+    <tbody>
+      {% for r in rows %}
+      <tr class="{{ r.row_cls }}"
+          {% if r.editable %}hx-post="/keuangan/{{ id_usulan }}/row/{{ r.id }}/edit"
+          hx-trigger="change" hx-target="#keu-table" hx-swap="outerHTML" hx-include="closest tr"{% endif %}>
+        <td><input class="cell mono" type="date" name="tgl_transaksi" value="{{ r.tgl_transaksi }}" {{ 'disabled' if not r.editable }}></td>
+        <td><input class="cell {{ 'ai' if r.ai_draft }}" type="text" name="keterangan" value="{{ r.keterangan }}" {{ 'disabled' if not r.editable }}></td>
+        <td><input class="cell" type="text" name="satuan" value="{{ r.satuan }}" placeholder="pcs" {{ 'disabled' if not r.editable }}></td>
+        <td><input class="cell mono r" type="text" inputmode="numeric" name="harga_satuan" value="{{ r.harga_satuan }}" {{ 'disabled' if not r.editable }}></td>
+        <td><input class="cell mono r" type="text" inputmode="numeric" name="qty" value="{{ r.qty }}" {{ 'disabled' if not r.editable }}></td>
+        <td class="r pad mono" style="font-weight:600">{{ r.total_disp or '—' }}</td>
+        <td class="pad">
+          <div style="display:flex;align-items:center;gap:6px">
+            {% if r.berkas_name %}<span class="filetag" style="max-width:84px">🧾 {{ r.berkas_name }}</span>{% endif %}
+            {% if r.chip %}<span class="chip {{ r.chip.cls }}">{{ r.chip.label }}</span>{% endif %}
+          </div>
+        </td>
+        <td class="pad"><div class="acts">
+          {% if r.show_ai %}
+          <button class="aibtn" title="Baca nota dengan AI"
+            hx-get="/keuangan/{{ id_usulan }}/row/{{ r.id }}/nota" hx-target="#drawer-host" hx-swap="innerHTML">
+            {% include "icons/sparkle.svg" %} Nota</button>
+          {% endif %}
+          {% if r.ai_draft %}
+          <button class="iconbtn ok" title="Terima draft AI"
+            hx-post="/keuangan/{{ id_usulan }}/row/{{ r.id }}/accept" hx-target="#keu-table" hx-swap="outerHTML">
+            {% include "icons/check.svg" %}</button>
+          {% endif %}
+          <button class="iconbtn del" title="Hapus baris"
+            hx-post="/keuangan/{{ id_usulan }}/row/{{ r.id }}/delete" hx-target="#keu-table" hx-swap="outerHTML"
+            hx-confirm="Hapus baris ini?">{% include "icons/x.svg" %}</button>
+        </div></td>
+      </tr>
+      {% endfor %}
+
+      <tr class="newrow">
+        <td><input class="cell mono" type="date" name="tgl_transaksi"></td>
+        <td><input class="cell" type="text" name="keterangan"
+            placeholder="Ketik keterangan untuk menambah baris…"
+            hx-post="/keuangan/{{ id_usulan }}/row/new" hx-trigger="change"
+            hx-target="#keu-table" hx-swap="outerHTML" hx-include="closest tr"></td>
+        <td><input class="cell" type="text" name="satuan" placeholder="pcs"></td>
+        <td><input class="cell mono r" type="text" inputmode="numeric" name="harga_satuan"></td>
+        <td><input class="cell mono r" type="text" inputmode="numeric" name="qty"></td>
+        <td class="r pad mono"><span class="dash">—</span></td>
+        <td></td><td></td>
+      </tr>
+    </tbody>
+    <tfoot><tr>
+      <td colspan="5" style="text-align:right;font-size:12px;color:var(--text-2);font-weight:600">Total pengeluaran tercatat</td>
+      <td class="total-foot">{{ total_spent or 'Rp 0' }}</td>
+      <td colspan="2"></td>
+    </tr></tfoot>
+  </table>
+  </div>
+
+  <aside class="rail">
+    <div class="head">
+      <div style="font-size:13px;font-weight:700;display:flex;align-items:center;gap:7px">
+        Arsip masuk <span class="chip chip-pending">{{ arsip|length }}</span></div>
+      <div class="muted" style="font-size:11px;margin-top:2px">dari anggota, tarik ke tabel</div>
+    </div>
+    {% for a in arsip %}
+    <div class="item">
+      <div style="display:flex;align-items:center;gap:9px">
+        <div class="thumb">{{ a.icon }}</div>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ a.filename }}</div>
+          <div class="muted" style="font-size:10.5px">{{ a.by }} · {{ a.date }}</div>
+        </div>
+      </div>
+      {% if a.note %}<div class="note">"{{ a.note }}"</div>{% endif %}
+      <div style="margin:9px 0 0 39px">
+        <form method="post" action="/arsip/{{ a.id }}/process">
+          <input type="hidden" name="jenis_dest" value="keu">
+          <button class="btn sm" style="background:#d1fae5;color:#065f46;border:none;box-shadow:none">→ Logbook Keuangan</button>
+        </form>
+      </div>
+    </div>
+    {% else %}
+    <div class="empty">Semua arsip keuangan sudah diproses ✓</div>
+    {% endfor %}
+  </aside>
+</div>

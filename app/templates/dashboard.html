@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · PKM Manager{% endblock %}
+{% block content %}
+<div class="page narrow">
+  <h1>Dashboard tim</h1>
+  <p class="lead">Ringkasan progres logbook, arsip masuk, dan status sinkronisasi ke Simbelmawa.</p>
+
+  {% if not logged_in %}
+  <div class="banner">
+    <span>⚠️ Belum login Simbelmawa — entri tersimpan lokal, sinkron nonaktif. Proyek aktif: <b>{{ project.id_usulan }}</b>.</span>
+    <form method="post" action="/login">
+      <input name="username" placeholder="username" value="{{ username }}" required>
+      <input name="password" type="password" placeholder="password" required>
+      <button class="btn sm primary">Masuk</button>
+    </form>
+  </div>
+  {% endif %}
+  {% if login_error %}<div class="banner error">{{ login_error }}</div>{% endif %}
+
+  <div class="cards4">
+    <div class="card stat">
+      <div class="cap">{% include "icons/check.svg" %} Logbook Kegiatan</div>
+      <div class="num">{{ kc.total }}</div>
+      <div class="sub">{{ kc.synced }} tersinkron · {{ kc.pending }} pending</div>
+    </div>
+    <div class="card stat">
+      <div class="cap">{% include "icons/money.svg" %} Logbook Keuangan</div>
+      <div class="num">{{ uc.total }}</div>
+      <div class="sub">{{ total_spent or 'Rp 0' }} tercatat</div>
+    </div>
+    <div class="card stat">
+      <div class="cap">{% include "icons/upload.svg" %} Arsip belum diproses</div>
+      <div class="num" style="color:var(--warn)">{{ arsip_pending }}</div>
+      <div class="sub">menunggu maintainer</div>
+    </div>
+    <div class="card stat">
+      <div class="cap">{% include "icons/sparkle.svg" %} Draft AI perlu review</div>
+      <div class="num" style="color:var(--ai)">{{ ai_review }}</div>
+      <div class="sub">wajib dicek anggota</div>
+    </div>
+  </div>
+
+  <div class="grid-dash">
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+          <h2>Status sinkronisasi</h2>
+          <span class="muted" style="font-size:11px">{{ total_pending }} antrian pending</span>
+        </div>
+        <div class="syncbar">
+          <span style="width:{{ bar_synced }}%;background:var(--ok)"></span>
+          <span style="width:{{ bar_pending }}%;background:var(--warn)"></span>
+          <span style="width:{{ bar_ai }}%;background:var(--ai)"></span>
+        </div>
+        <div class="legend">
+          <span><i style="background:var(--ok)"></i>Tersinkron {{ all_synced }}</span>
+          <span><i style="background:var(--warn)"></i>Pending {{ total_pending }}</span>
+          <span><i style="background:var(--ai)"></i>Review AI {{ ai_review }}</span>
+        </div>
+      </div>
+
+      <div class="card" style="flex:1">
+        <h2 style="margin-bottom:14px">Aktivitas terakhir</h2>
+        {% for a in activity %}
+        <div class="row-line">
+          <div class="adot" style="background:{{ a.color }}"></div>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:12.5px"><strong>{{ a.who }}</strong> {{ a.text }}</div>
+            <div class="muted" style="font-size:11px;margin-top:1px">{{ a.time }}</div>
+          </div>
+        </div>
+        {% else %}
+        <p class="muted" style="font-size:12.5px">Belum ada aktivitas.</p>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+        <h2>Anggota tim</h2>
+        <a class="btn ghost sm" href="/team">Lihat semua</a>
+      </div>
+      {% for m in member_rows %}
+      <div class="memrow">
+        <div class="avatar" style="width:32px;height:32px;font-size:11px;background:{{ m.color }}">{{ m.initials }}</div>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px">
+            {{ m.name }}{% if m.maintainer %}<span class="tag-maint">MAINTAINER</span>{% endif %}</div>
+          <div class="muted" style="font-size:11px">{{ m.role }}</div>
+        </div>
+        <div style="text-align:right">
+          <div class="mono" style="font-size:13px;font-weight:700">{{ m.contrib }}</div>
+          <div class="muted" style="font-size:10px">arsip</div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endblock %}

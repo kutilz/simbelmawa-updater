@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="id" data-theme="{{ theme }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}PKM Manager{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css?v=2">
+  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+</head>
+<body>
+<div class="app">
+
+  {# ----------------------------------------------------------- SIDEBAR #}
+  <aside class="sidebar">
+    <a class="brand" href="/">
+      <span class="logo">P</span>
+      <span><b>PKM Manager</b><br><small>Logbook &amp; Arsip Tim</small></span>
+    </a>
+    <nav class="nav">
+      <div class="label">Tim</div>
+      <a class="navlink {{ 'on' if screen=='dashboard' }}" href="/">
+        {% include "icons/grid.svg" %}<span>Dashboard</span></a>
+      <a class="navlink {{ 'on' if screen=='team' }}" href="/team">
+        {% include "icons/users.svg" %}<span>Anggota</span>{% if member_count %}<span class="count">{{ member_count }}</span>{% endif %}</a>
+
+      <div class="label">Kontribusi</div>
+      <a class="navlink {{ 'on' if screen=='drop' }}" href="/drop">
+        {% include "icons/upload.svg" %}<span>Drop Arsip</span>
+        {% if arsip_pending %}<span class="pill">{{ arsip_pending }}</span>{% endif %}</a>
+
+      <div class="label">Logbook <span class="muted" style="font-weight:500;text-transform:none;letter-spacing:0">· maintainer</span></div>
+      <a class="navlink {{ 'on' if screen=='kegiatan' }}" href="/kegiatan/{{ project.id_usulan }}">
+        {% include "icons/check.svg" %}<span>Kegiatan</span>
+        {% if keg_pending %}<span class="pill">{{ keg_pending }}</span>{% endif %}</a>
+      <a class="navlink {{ 'on' if screen=='keuangan' }}" href="/keuangan/{{ project.id_usulan }}">
+        {% include "icons/money.svg" %}<span>Keuangan</span>
+        {% if keu_pending %}<span class="pill">{{ keu_pending }}</span>{% endif %}</a>
+    </nav>
+    <div class="sidefoot">
+      <div class="conn {{ 'ok' if logged_in else 'off' }}">
+        <span class="dot"></span>
+        <span>
+          <b>{{ 'Tersambung Simbelmawa' if logged_in else 'Belum login server' }}</b><br>
+          <small>{{ ai_label }}</small>
+        </span>
+      </div>
+      <form method="post" action="/theme">
+        <button class="btn ghost" style="width:100%;justify-content:flex-start">
+          <span>{{ '🌙' if theme=='light' else '☀️' }}</span>
+          <span>{{ 'Mode gelap' if theme=='light' else 'Mode terang' }}</span>
+        </button>
+      </form>
+    </div>
+  </aside>
+
+  {# -------------------------------------------------------------- MAIN #}
+  <div class="main">
+    <header class="topbar">
+      <div style="min-width:0">
+        <div class="title">{{ project.judul }}</div>
+        <div class="meta">
+          <span class="skema">{{ project.skema }}</span><span>·</span>
+          <span>{{ project.tahun }}</span>
+          <span class="idu mono">{{ project.id_usulan[:14] }}</span>
+        </div>
+      </div>
+      <div class="spacer"></div>
+      <form method="post" action="/sync-all">
+        <button class="btn primary">{% include "icons/sync.svg" %} Sinkron semua
+          <span class="badge">{{ total_pending }}</span></button>
+      </form>
+      <div class="userbox">
+        <div class="who"><b>{{ me.name }}</b><br><small>{{ me.role }}</small></div>
+        <div class="avatar" style="width:34px;height:34px;font-size:12px;background:{{ me.color }}">{{ me.initials }}</div>
+      </div>
+    </header>
+
+    <div class="scroll">
+      {% block content %}{% endblock %}
+    </div>
+  </div>
+</div>
+
+{# toast: dipicu flash sesi (full reload) atau HX-Trigger show-toast (HTMX) #}
+<div id="toast-host"></div>
+<template id="check-svg">{% include "icons/check.svg" %}</template>
+<script>
+  function showToast(msg){
+    const host = document.getElementById('toast-host');
+    host.innerHTML = '';
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.innerHTML = document.getElementById('check-svg').innerHTML + '<span></span>';
+    el.querySelector('span').textContent = msg;
+    host.appendChild(el);
+    clearTimeout(window.__toastT);
+    window.__toastT = setTimeout(()=>{ el.remove(); }, 2600);
+  }
+  {% if flash %}showToast({{ flash|tojson }});{% endif %}
+  document.body.addEventListener('show-toast', e => showToast((e.detail && e.detail.msg) || 'OK'));
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

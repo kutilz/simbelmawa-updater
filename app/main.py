@@ -1,0 +1,717 @@
+"""
+PKM Manager — backend-proxy + UI web (HTMX/Jinja, tanpa npm/build).
+
+Logbook & arsip tim PKM: anggota men-"drop" berkas, maintainer menariknya ke
+tabel logbook (dengan bantuan AI), lalu menyinkronkan ke Simbelmawa.
+
+Jalankan:
+    uvicorn app.main:app --reload
+Lalu buka http://127.0.0.1:8000
+
+Kredensial Simbelmawa dibaca dari .env (SIMBELMAWA_USERNAME / SIMBELMAWA_PASSWORD)
+atau lewat form login di UI. Tanpa login pun UI tetap jalan dengan proyek "DEMO"
+(antrian lokal) — hanya sinkron/tarik server yang butuh login.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import secrets
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.middleware.sessions import SessionMiddleware
+
+from app import ai
+from simbelmawa import (
+    AuthError,
+    OTPRequired,
+    SimbelmawaClient,
+    SimbelmawaError,
+    Store,
+    Synchronizer,
+)
+from simbelmawa.store import fmt_num
+
+load_dotenv()
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.getenv("DATA_DIR", ROOT / "data"))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+UPLOAD_DIR = DATA_DIR / "uploads"
+UPLOAD_DIR.mkdir(exist_ok=True)
+
+APP_PASSWORD = os.getenv("APP_PASSWORD", "")
+SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_hex(32)
+PUBLIC_PATHS = ("/app-login", "/static", "/healthz")
+
+DEMO_PROJECT = {
+    "id_usulan": "DEMO",
+    "judul": os.getenv("DEMO_TITLE", "Pemantau Kualitas Udara IoT untuk Kawasan Industri"),
+    "skema": "PKM-KC",
+    "tahun": "2026",
+}
+
+app = FastAPI(title="PKM Manager — Simbelmawa Logbook")
+app.mount("/static", StaticFiles(directory=ROOT / "app" / "static"), name="static")
+templates = Jinja2Templates(directory=str(ROOT / "app" / "templates"))
+
+store = Store(DATA_DIR / "simbelmawa.db")
+store.seed_members()
+
+
+@app.middleware("http")
+async def _gate(request: Request, call_next):
+    if APP_PASSWORD and not request.session.get("auth"):
+        if not request.url.path.startswith(PUBLIC_PATHS):
+            if request.method == "GET":
+                return RedirectResponse("/app-login")
+            return Response("Perlu login", status_code=401)
+    return await call_next(request)
+
+
+app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, max_age=14 * 24 * 3600)
+
+
+# ------------------------------------------------------------ akses tim (gate)
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
+
+
+@app.get("/app-login", response_class=HTMLResponse)
+def app_login_form(request: Request):
+    if not APP_PASSWORD:
+        return RedirectResponse("/")
+    return templates.TemplateResponse(
+        "app_login.html", {"request": request, "error": request.query_params.get("e")}
+    )
+
+
+@app.post("/app-login")
+def app_login(request: Request, password: str = Form(...)):
+    if APP_PASSWORD and hmac.compare_digest(password, APP_PASSWORD):
+        request.session["auth"] = True
+        return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/app-login?e=1", status_code=303)
+
+
+@app.post("/app-logout")
+def app_logout(request: Request):
+    request.session.clear()
+    return RedirectResponse("/app-login", status_code=303)
+
+
+# ----------------------------------------------------- klien Simbelmawa global
+_client: SimbelmawaClient | None = None
+_login_error: str | None = None
+_proj_cache: dict = {"list": None, "ts": 0.0}
+
+
+def get_client() -> SimbelmawaClient | None:
+    return _client
+
+
+def try_login(username: str, password: str) -> str | None:
+    global _client, _login_error
+    c = SimbelmawaClient(username, password)
+    try:
+        c.login()
+    except (OTPRequired, AuthError) as e:
+        _login_error = str(e)
+        return _login_error
+    except Exception as e:
+        _login_error = f"Gagal terhubung: {e}"
+        return _login_error
+    _client = c
+    _login_error = None
+    _proj_cache["list"] = None  # paksa refresh
+    return None
+
+
+@app.on_event("startup")
+def _auto_login():
+    u, p = os.getenv("SIMBELMAWA_USERNAME"), os.getenv("SIMBELMAWA_PASSWORD")
+    if u and p:
+        try_login(u, p)
+
+
+def _projects(force: bool = False) -> list[dict]:
+    """Daftar proyek/usulan dari Simbelmawa (cache 60 dtk). [] bila tak login."""
+    c = get_client()
+    if not c:
+        return []
+    if not force and _proj_cache["list"] is not None and time.time() - _proj_cache["ts"] < 60:
+        return _proj_cache["list"]
+    try:
+        seen: dict[str, dict] = {}
+        for p in c.list_kegiatan() + c.list_keuangan():
+            idu = p["id_usulan_kegiatan"]
+            seen.setdefault(idu, {
+                "id_usulan": idu,
+                "judul": p.get("judul", "(tanpa judul)"),
+                "skema": p.get("nama_skema", ""),
+                "tahun": str(p.get("tahun", "")),
+            })
+        _proj_cache.update(list=list(seen.values()), ts=time.time())
+    except SimbelmawaError:
+        _proj_cache.update(list=[], ts=time.time())
+    return _proj_cache["list"]
+
+
+def _active_project(request: Request) -> dict:
+    projects = _projects() or [DEMO_PROJECT]
+    chosen = request.session.get("project")
+    for p in projects:
+        if p["id_usulan"] == chosen:
+            return p
+    return projects[0]
+
+
+# --------------------------------------------------------------------- shell
+def _me(request: Request) -> dict:
+    members = store.list_members()
+    uid = request.session.get("user_id")
+    for m in members:
+        if m["id"] == uid:
+            return m
+    return members[0] if members else {"name": "—", "role": "", "initials": "?", "color": "#3B5BDB", "maintainer": 0}
+
+
+def _set_flash(request: Request, msg: str) -> None:
+    request.session["flash"] = msg
+
+
+def _shell(request: Request, screen: str, **extra) -> dict:
+    proj = _active_project(request)
+    idu = proj["id_usulan"]
+    kc = store.counts("kegiatan", idu)
+    uc = store.counts("keuangan", idu)
+    members = store.list_members()
+    me = _me(request)
+    base = {
+        "request": request,
+        "screen": screen,
+        "logged_in": get_client() is not None,
+        "login_error": _login_error,
+        "username": os.getenv("SIMBELMAWA_USERNAME", ""),
+        "gated": bool(APP_PASSWORD),
+        "theme": request.session.get("theme", "light"),
+        "members": members,
+        "member_count": len(members),
+        "me": me,
+        "user_first": me["name"].split(" ")[0] if me.get("name") and me["name"] != "—" else "",
+        "project": proj,
+        "projects": _projects() or [DEMO_PROJECT],
+        "keg_pending": kc["pending"], "keu_pending": uc["pending"],
+        "total_pending": kc["pending"] + uc["pending"],
+        "arsip_pending": len(store.list_arsip(idu, processed=False)),
+        "ai_label": ai.provider_label(), "ai_live": ai.is_live(),
+        "flash": request.session.pop("flash", None),
+    }
+    base.update(extra)
+    return base
+
+
+def _back(request: Request, default: str = "/") -> str:
+    return request.headers.get("referer") or default
+
+
+# ------------------------------------------------------ login Simbelmawa (UI)
+@app.post("/login")
+def login(request: Request, username: str = Form(...), password: str = Form(...)):
+    err = try_login(username, password)
+    _set_flash(request, "Tersambung ke Simbelmawa ✓" if not err else err)
+    return RedirectResponse("/", status_code=303)
+
+
+@app.post("/logout")
+def logout(request: Request):
+    global _client
+    if _client:
+        _client.close()
+    _client = None
+    _set_flash(request, "Keluar dari Simbelmawa")
+    return RedirectResponse("/", status_code=303)
+
+
+# ----------------------------------------------------- preferensi sesi (UI)
+@app.post("/theme")
+def toggle_theme(request: Request):
+    cur = request.session.get("theme", "light")
+    request.session["theme"] = "dark" if cur == "light" else "light"
+    return RedirectResponse(_back(request), status_code=303)
+
+
+@app.post("/whoami")
+def set_whoami(request: Request, member_id: int = Form(...)):
+    request.session["user_id"] = member_id
+    return RedirectResponse(_back(request), status_code=303)
+
+
+@app.post("/use-project")
+def use_project(request: Request, id_usulan: str = Form(...)):
+    request.session["project"] = id_usulan
+    return RedirectResponse("/", status_code=303)
+
+
+# --------------------------------------------------------------- DASHBOARD
+def _activity(idu: str) -> list[dict]:
+    """Aktivitas terakhir: drop arsip + entri yang baru diubah/sinkron."""
+    items: list[tuple[float, dict]] = []
+    for a in store.list_arsip(idu)[:8]:
+        items.append((a["created_at"], {
+            "who": a["oleh"], "text": f"drop {a['filename']} ke arsip",
+            "ts": a["created_at"], "color": "var(--warn)"}))
+    for jenis, verb in (("kegiatan", "kegiatan"), ("keuangan", "keuangan")):
+        for r in store.list(jenis, id_usulan=idu)[:8]:
+            if r.get("ai_draft"):
+                who, text, color = "AI " + ai.provider_label().split(" ")[0], \
+                    f"membuat draft {verb} (perlu review)", "var(--ai)"
+            elif r["status"] == "synced":
+                who, text, color = r.get("oleh") or "Tim", \
+                    f"menyinkron entri {verb} ke Simbelmawa", "var(--ok)"
+            else:
+                continue
+            items.append((r["updated_at"], {"who": who, "text": text,
+                                            "ts": r["updated_at"], "color": color}))
+    items.sort(key=lambda x: x[0], reverse=True)
+    return [{**d, "time": _ago(d["ts"])} for _, d in items[:6]]
+
+
+def _ago(ts: float) -> str:
+    diff = max(0, time.time() - ts)
+    if diff < 90:
+        return "baru saja"
+    if diff < 3600:
+        return f"{int(diff // 60)} menit lalu"
+    if diff < 86400:
+        return f"{int(diff // 3600)} jam lalu"
+    if diff < 172800:
+        return "kemarin"
+    return f"{int(diff // 86400)} hari lalu"
+
+
+@app.get("/", response_class=HTMLResponse)
+def index(request: Request):
+    proj = _active_project(request)
+    idu = proj["id_usulan"]
+    kc = store.counts("kegiatan", idu)
+    uc = store.counts("keuangan", idu)
+    all_synced = kc["synced"] + uc["synced"]
+    all_pending = kc["pending"] + uc["pending"]
+    all_ai = kc["ai"] + uc["ai"]
+    all_total = max(1, kc["total"] + uc["total"])
+    members = store.list_members()
+    member_rows = [{
+        **m, "contrib": len(store.list_arsip(idu, oleh=m["name"])),
+    } for m in members]
+    ctx = _shell(
+        request, "dashboard",
+        kc=kc, uc=uc,
+        total_spent=_rp(store.sum_total(idu)),
+        ai_review=all_ai,
+        all_synced=all_synced,
+        bar_synced=round(all_synced / all_total * 100, 1),
+        bar_pending=round(all_pending / all_total * 100, 1),
+        bar_ai=round(all_ai / all_total * 100, 1),
+        activity=_activity(idu),
+        member_rows=member_rows,
+        fetch_error=request.query_params.get("e"),
+    )
+    return templates.TemplateResponse("dashboard.html", ctx)
+
+
+# ------------------------------------------------------------------- TEAM
+@app.get("/team", response_class=HTMLResponse)
+def team_page(request: Request):
+    idu = _active_project(request)["id_usulan"]
+    member_rows = [{**m, "contrib": len(store.list_arsip(idu, oleh=m["name"]))}
+                   for m in store.list_members()]
+    return templates.TemplateResponse("team.html", _shell(request, "team", member_rows=member_rows))
+
+
+@app.post("/team/add")
+def team_add(request: Request, name: str = Form(...), role: str = Form("Anggota"),
+             maintainer: str = Form("")):
+    if name.strip():
+        store.add_member(name.strip(), role.strip(), maintainer=bool(maintainer))
+        _set_flash(request, f"Anggota {name.strip()} ditambahkan")
+    return RedirectResponse("/team", status_code=303)
+
+
+@app.post("/team/{member_id}/delete")
+def team_delete(request: Request, member_id: int):
+    store.delete_member(member_id)
+    return RedirectResponse("/team", status_code=303)
+
+
+@app.post("/team/{member_id}/edit")
+def team_edit(request: Request, member_id: int,
+              name: str = Form(...), role: str = Form("Anggota"),
+              maintainer: str = Form("")):
+    if name.strip():
+        store.update_member(member_id, name.strip(), role.strip(), bool(maintainer))
+    return RedirectResponse("/team", status_code=303)
+
+
+# ------------------------------------------------------------- DROP ARSIP
+@app.get("/drop", response_class=HTMLResponse)
+def drop_page(request: Request):
+    idu = _active_project(request)["id_usulan"]
+    me = _me(request)
+    my_arsip = [_aug_arsip(a) for a in store.list_arsip(idu, oleh=me["name"])]
+    return templates.TemplateResponse(
+        "drop.html",
+        _shell(request, "drop", my_arsip=my_arsip, today=date.today().isoformat()),
+    )
+
+
+@app.post("/drop/submit")
+async def drop_submit(
+    request: Request,
+    tgl: str = Form(""),
+    note: str = Form(""),
+    berkas: list[UploadFile] = File(default=[]),
+):
+    idu = _active_project(request)["id_usulan"]
+    me = _me(request)
+    files = [f for f in (berkas or []) if f and f.filename]
+    if not files:
+        _set_flash(request, "Pilih file dulu ya")
+        return RedirectResponse("/drop", status_code=303)
+    for i, f in enumerate(files):
+        path, fname = _save_upload(f)
+        store.add_arsip(idu, "keg", fname, me["name"],
+                        note=note if i == 0 else "", tgl=tgl, berkas_path=path)
+    _set_flash(request, f"Terkirim ke maintainer · terima kasih {me['name'].split(' ')[0]}!")
+    return RedirectResponse("/drop", status_code=303)
+
+
+@app.post("/arsip/{arsip_id}/delete")
+def arsip_delete(request: Request, arsip_id: int):
+    a = store.get_arsip(arsip_id)
+    if a and not a["processed"]:
+        store.delete_arsip(arsip_id)
+        _set_flash(request, "Arsip dihapus")
+    return RedirectResponse("/drop", status_code=303)
+
+
+# ------------------------------------------------------------ helpers berkas
+def _save_upload(file: UploadFile | None) -> tuple[str | None, str]:
+    if not file or not file.filename:
+        return None, ""
+    # nama unik supaya tak saling timpa
+    dest = UPLOAD_DIR / f"{int(time.time()*1000)}-{file.filename}"
+    dest.write_bytes(file.file.read())
+    return str(dest), file.filename
+
+
+# ------------------------------------------------------- augmentasi tampilan
+def _basename(path: str | None) -> str:
+    if not path:
+        return ""
+    return Path(path).name.split("-", 1)[-1] if "-" in Path(path).name else Path(path).name
+
+
+def _rp(value) -> str:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return str(value or "")
+    return f"Rp {int(round(v)):,}".replace(",", ".") if v else ""
+
+
+def _chip(r: dict) -> dict | None:
+    if r.get("ai_draft"):
+        return {"label": "AI · review", "cls": "chip-ai"}
+    m = {"pending": ("Pending", "chip-pending"), "synced": ("Tersinkron", "chip-synced"),
+         "error": ("Error", "chip-error")}
+    x = m.get(r["status"])
+    return {"label": x[0], "cls": x[1]} if x else None
+
+
+def _row_cls(r: dict) -> str:
+    if r.get("ai_draft"):
+        return "row-ai"
+    if r["status"] == "synced":
+        return "row-synced"
+    if r["status"] == "error":
+        return "row-error"
+    return ""
+
+
+def _aug_keg(r: dict) -> dict:
+    chip = _chip(r)
+    return {**r, "chip": chip, "row_cls": _row_cls(r), "berkas_name": _basename(r["berkas_path"]),
+            "show_ai": bool(r["berkas_path"]) and r["status"] != "synced" and not r.get("ai_draft"),
+            "editable": r["status"] != "synced"}
+
+
+def _aug_keu(r: dict) -> dict:
+    chip = _chip(r)
+    return {**r, "chip": chip, "row_cls": _row_cls(r), "berkas_name": _basename(r["berkas_path"]),
+            "total_disp": _rp(r["total"]),
+            "show_ai": r["status"] != "synced" and not r.get("ai_draft"),
+            "editable": r["status"] != "synced"}
+
+
+def _aug_arsip(a: dict) -> dict:
+    icon = "📄" if (a["filename"] or "").lower().endswith(("pdf", "docx")) else "🖼️"
+    return {**a, "icon": icon, "jenis_label": "Kegiatan" if a["jenis"] == "keg" else "Keuangan",
+            "by": a["oleh"], "date": _ago(a["created_at"])}
+
+
+# ------------------------------------------------- render tabel (fragment/page)
+def _keg_ctx(request: Request, idu: str) -> dict:
+    rows = [_aug_keg(r) for r in reversed(store.list("kegiatan", id_usulan=idu))]
+    arsip = [{**_aug_arsip(a)} for a in store.list_arsip(idu, processed=False)]
+    return {"request": request, "jenis": "kegiatan", "id_usulan": idu,
+            "rows": rows, "counts": store.counts("kegiatan", idu),
+            "arsip": arsip, "ai_label": ai.provider_label()}
+
+
+def _keu_ctx(request: Request, idu: str) -> dict:
+    rows = [_aug_keu(r) for r in reversed(store.list("keuangan", id_usulan=idu))]
+    arsip = [{**_aug_arsip(a)} for a in store.list_arsip(idu, processed=False)]
+    return {"request": request, "jenis": "keuangan", "id_usulan": idu,
+            "rows": rows, "counts": store.counts("keuangan", idu),
+            "arsip": arsip,
+            "total_spent": _rp(store.sum_total(idu)), "ai_label": ai.provider_label()}
+
+
+def _fragment(request: Request, jenis: str, idu: str, toast: str | None = None) -> Response:
+    name = "_keg_table.html" if jenis == "kegiatan" else "_keu_table.html"
+    ctx = _keg_ctx(request, idu) if jenis == "kegiatan" else _keu_ctx(request, idu)
+    resp = templates.TemplateResponse(name, ctx)
+    if toast:
+        resp.headers["HX-Trigger"] = json.dumps({"show-toast": {"msg": toast}})
+    return resp
+
+
+@app.get("/kegiatan/{id_usulan}", response_class=HTMLResponse)
+def kegiatan_page(request: Request, id_usulan: str):
+    request.session["project"] = id_usulan
+    table = _keg_ctx(request, id_usulan)
+    table.pop("request", None)
+    ctx = _shell(request, "kegiatan", **table,
+                 remote_rows=_remote_view("kegiatan", id_usulan))
+    return templates.TemplateResponse("kegiatan.html", ctx)
+
+
+@app.get("/keuangan/{id_usulan}", response_class=HTMLResponse)
+def keuangan_page(request: Request, id_usulan: str):
+    request.session["project"] = id_usulan
+    table = _keu_ctx(request, id_usulan)
+    table.pop("request", None)
+    ctx = _shell(request, "keuangan", **table,
+                 remote_rows=_remote_view("keuangan", id_usulan))
+    return templates.TemplateResponse("keuangan.html", ctx)
+
+
+# -------------------------------------------------- tambah / edit baris (HTMX)
+@app.post("/kegiatan/{id_usulan}/row/new")
+def keg_new(request: Request, id_usulan: str,
+            kegiatan_yg_dilakukan: str = Form(...), tgl_pelaksanaan: str = Form(""),
+            persentase_capaian: str = Form(""), menit_pelaksanaan: str = Form("")):
+    if kegiatan_yg_dilakukan.strip():
+        store.add("kegiatan", id_usulan, {
+            "kegiatan_yg_dilakukan": kegiatan_yg_dilakukan,
+            "persentase_capaian": persentase_capaian or "0",
+            "menit_pelaksanaan": menit_pelaksanaan or "0",
+            "tgl_pelaksanaan": tgl_pelaksanaan or date.today().isoformat(),
+        }, oleh=_me(request)["name"])
+    return _fragment(request, "kegiatan", id_usulan, "Baris kegiatan ditambah")
+
+
+@app.post("/keuangan/{id_usulan}/row/new")
+def keu_new(request: Request, id_usulan: str, keterangan: str = Form(...),
+            tgl_transaksi: str = Form(""), satuan: str = Form(""),
+            harga_satuan: str = Form(""), qty: str = Form("")):
+    if keterangan.strip():
+        try:
+            total = fmt_num(float(harga_satuan or 0) * float(qty or 0))
+        except ValueError:
+            total = "0"
+        store.add("keuangan", id_usulan, {
+            "keterangan": keterangan, "tgl_transaksi": tgl_transaksi or date.today().isoformat(),
+            "satuan": satuan or "pcs", "harga_satuan": harga_satuan or "0",
+            "qty": qty or "1", "total": total,
+        }, oleh=_me(request)["name"])
+    return _fragment(request, "keuangan", id_usulan, "Baris keuangan ditambah")
+
+
+@app.post("/{jenis}/{id_usulan}/row/{row_id}/edit")
+async def row_edit(request: Request, jenis: str, id_usulan: str, row_id: int):
+    form = await request.form()
+    data = {k: v for k, v in form.items() if k not in ("jenis", "id_usulan", "row_id")}
+    store.update_fields(jenis, row_id, data)
+    return _fragment(request, jenis, id_usulan)
+
+
+@app.post("/{jenis}/{id_usulan}/row/{row_id}/delete")
+def row_delete(request: Request, jenis: str, id_usulan: str, row_id: int):
+    store.delete(jenis, row_id)
+    return _fragment(request, jenis, id_usulan, "Baris dihapus")
+
+
+# ----------------------------------------------------------------- AI (HTMX)
+@app.post("/kegiatan/{id_usulan}/row/{row_id}/ai")
+def keg_ai(request: Request, id_usulan: str, row_id: int):
+    row = store.get("kegiatan", row_id)
+    if row:
+        draft = ai.autofill_kegiatan(note=row["kegiatan_yg_dilakukan"],
+                                     filename=_basename(row["berkas_path"]))
+        store.mark_ai_draft("kegiatan", row_id, {
+            "kegiatan_yg_dilakukan": draft["kegiatan"],
+            "persentase_capaian": draft["capaian"],
+            "menit_pelaksanaan": draft["menit"],
+            "tgl_pelaksanaan": draft["tgl"] or row["tgl_pelaksanaan"] or date.today().isoformat(),
+        })
+    return _fragment(request, "kegiatan", id_usulan, "Draft AI dibuat — tandai perlu review")
+
+
+@app.post("/{jenis}/{id_usulan}/row/{row_id}/accept")
+def row_accept(request: Request, jenis: str, id_usulan: str, row_id: int):
+    store.accept_draft(jenis, row_id)
+    return _fragment(request, jenis, id_usulan, "Draft diterima · siap disinkron")
+
+
+# ----------------------------------------------- nota drawer (keuangan, HTMX)
+@app.get("/keuangan/{id_usulan}/row/{row_id}/nota", response_class=HTMLResponse)
+def nota_open(request: Request, id_usulan: str, row_id: int):
+    row = store.get("keuangan", row_id) or {}
+    result = ai.read_nota(row.get("berkas_path"), note=row.get("keterangan", ""))
+    return templates.TemplateResponse("_nota.html", {
+        "request": request, "id_usulan": id_usulan, "row_id": row_id,
+        "nota": result, "file": _basename(row.get("berkas_path")) or "struk.jpg",
+        "ai_label": ai.provider_label(),
+    })
+
+
+@app.post("/keuangan/{id_usulan}/row/{row_id}/nota/apply")
+async def nota_apply(request: Request, id_usulan: str, row_id: int):
+    form = await request.form()
+    store.mark_ai_draft("keuangan", row_id, {
+        "keterangan": form.get("keterangan", ""), "tgl_transaksi": form.get("tgl", ""),
+        "satuan": form.get("satuan", ""), "harga_satuan": form.get("harga", ""),
+        "qty": form.get("qty", ""), "total": form.get("total", ""),
+    })
+    return _fragment(request, "keuangan", id_usulan, "Data nota diterapkan — perlu review")
+
+
+# --------------------------------------------- tarik arsip ke tabel (maintainer)
+@app.post("/arsip/{arsip_id}/process")
+def arsip_process(request: Request, arsip_id: int, jenis_dest: str = Form("keg")):
+    a = store.get_arsip(arsip_id)
+    if not a:
+        return RedirectResponse(_back(request), status_code=303)
+    idu = a["id_usulan"]
+    tgl = a["tgl"] or date.today().isoformat()
+    if jenis_dest == "keu":
+        store.add("keuangan", idu, {
+            "keterangan": a["note"] or "", "tgl_transaksi": tgl, "satuan": "pcs",
+            "harga_satuan": "0", "qty": "1", "total": "0",
+        }, berkas_path=a["berkas_path"], oleh=a["oleh"], arsip_id=arsip_id)
+        dest = f"/keuangan/{idu}"
+    else:
+        store.add("kegiatan", idu, {
+            "kegiatan_yg_dilakukan": a["note"] or "", "persentase_capaian": "0",
+            "menit_pelaksanaan": "0", "tgl_pelaksanaan": tgl,
+        }, berkas_path=a["berkas_path"], oleh=a["oleh"], arsip_id=arsip_id)
+        dest = f"/kegiatan/{idu}"
+    store.mark_arsip_processed(arsip_id)
+    _set_flash(request, "Arsip ditarik ke tabel · jalankan AI untuk isi")
+    return RedirectResponse(dest, status_code=303)
+
+
+# ------------------------------------------------- sinkron / tarik (Simbelmawa)
+def _fmt_tgl(val: str) -> str:
+    if not val:
+        return ""
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        return dt.astimezone(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
+    except (ValueError, AttributeError):
+        return str(val)[:10]
+
+
+def _remote_view(jenis: str, id_usulan: str):
+    cached = store.get_remote(jenis, id_usulan)
+    if not cached:
+        return None
+    out = []
+    for e in json.loads(cached["payload"]):
+        eid = Synchronizer.entry_id(e)
+        if jenis == "kegiatan":
+            label = f"{_fmt_tgl(e.get('tgl_pelaksanaan',''))} — {e.get('kegiatan_yg_dilakukan','')}"
+        else:
+            label = (f"{_fmt_tgl(e.get('tgl_transaksi',''))} — {e.get('keterangan','')} "
+                     f"({e.get('total','')})")
+        out.append({"id": eid, "label": label})
+    return out
+
+
+@app.post("/sync-all")
+def sync_all_both(request: Request):
+    idu = _active_project(request)["id_usulan"]
+    c = get_client()
+    if not c:
+        _set_flash(request, "Belum login Simbelmawa — tak bisa sinkron")
+        return RedirectResponse(_back(request), status_code=303)
+    s = Synchronizer(c, store)
+    ok = s.push("kegiatan", id_usulan=idu).ok + s.push("keuangan", id_usulan=idu).ok
+    _set_flash(request, f"{ok} entri tersinkron ke Simbelmawa ✓")
+    return RedirectResponse(_back(request), status_code=303)
+
+
+@app.post("/{jenis}/{id_usulan}/sync")
+def sync_jenis(request: Request, jenis: str, id_usulan: str):
+    c = get_client()
+    if c:
+        res = Synchronizer(c, store).push(jenis, id_usulan=id_usulan)
+        _set_flash(request, f"Sinkron selesai: {res.ok} sukses, {res.failed} gagal")
+    else:
+        _set_flash(request, "Belum login Simbelmawa")
+    return RedirectResponse(f"/{jenis}/{id_usulan}", status_code=303)
+
+
+@app.post("/{jenis}/{id_usulan}/row/{row_id}/sync")
+def sync_one(request: Request, jenis: str, id_usulan: str, row_id: int):
+    c = get_client()
+    if c:
+        Synchronizer(c, store).push_one(jenis, row_id)
+    return RedirectResponse(f"/{jenis}/{id_usulan}", status_code=303)
+
+
+@app.post("/{jenis}/{id_usulan}/pull")
+def pull(request: Request, jenis: str, id_usulan: str):
+    c = get_client()
+    if c:
+        try:
+            Synchronizer(c, store).pull(jenis, id_usulan)
+            _set_flash(request, "Data server ditarik ✓")
+        except SimbelmawaError as e:
+            _set_flash(request, f"Gagal tarik: {e}")
+    return RedirectResponse(f"/{jenis}/{id_usulan}", status_code=303)
+
+
+@app.post("/{jenis}/{id_usulan}/remote/{entry_id}/delete")
+def remote_delete(request: Request, jenis: str, id_usulan: str, entry_id: str):
+    c = get_client()
+    if c:
+        s = Synchronizer(c, store)
+        try:
+            s.delete_remote(jenis, id_usulan, entry_id)
+            s.pull(jenis, id_usulan)
+        except SimbelmawaError:
+            pass
+    return RedirectResponse(f"/{jenis}/{id_usulan}", status_code=303)

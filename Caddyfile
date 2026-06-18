@@ -1,0 +1,7 @@
+# Caddy native (tanpa Docker) = reverse proxy + HTTPS otomatis (Let's Encrypt).
+# {$SITE_ADDRESS} diganti nilai asli oleh deploy/setup.sh (mis. 34-66-10-20.sslip.io).
+# Caddy proxy ke uvicorn yang jalan lokal di 127.0.0.1:8000.
+{$SITE_ADDRESS} {
+    encode gzip
+    reverse_proxy 127.0.0.1:8000
+}

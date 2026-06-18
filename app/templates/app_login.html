@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Masuk · PKM Manager</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body style="background:var(--bg)">
+  <div style="max-width:380px;margin:14vh auto 0;padding:0 18px">
+    <div class="brand" style="border:none;justify-content:center;margin-bottom:14px">
+      <span class="logo">P</span>
+      <span><b>PKM Manager</b><br><small>Logbook &amp; Arsip Tim</small></span>
+    </div>
+    <div class="card">
+      <h2 style="margin-bottom:12px">🔒 Akses Tim</h2>
+      {% if error %}<p class="error" style="font-size:13px">Password tim salah.</p>{% endif %}
+      <form method="post" action="/app-login" style="display:flex;flex-direction:column;gap:12px">
+        <label class="field">Password tim
+          <input name="password" type="password" autofocus required></label>
+        <button class="btn primary" style="justify-content:center">Masuk</button>
+      </form>
+      <p class="muted" style="font-size:12px;margin-bottom:0">Password bersama yang dipakai anggota tim. Beda dari akun Simbelmawa.</p>
+    </div>
+  </div>
+</body>
+</html>
