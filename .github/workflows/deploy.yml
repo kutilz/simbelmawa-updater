@@ -15,7 +15,7 @@ jobs:
           username: ${{ secrets.VM_USER }}
           key: ${{ secrets.VM_SSH_KEY }}
           script: |
-            cd ~/simbelmawa-updater
+            cd ~/simbelmawa-git
             git pull origin master
             ./.venv/bin/pip install -r requirements.txt -q
             sudo systemctl restart simbelmawa
