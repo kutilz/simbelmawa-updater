@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS remote_cache (
     PRIMARY KEY (jenis, id_usulan)
 );
 
--- Anggota tim (satu workspace dibagi beberapa anggota; satu jadi maintainer).
+-- Anggota tim manual (override/cadangan di samping roster dari Simbelmawa).
 CREATE TABLE IF NOT EXISTS members (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -68,6 +68,23 @@ CREATE TABLE IF NOT EXISTS members (
     initials TEXT NOT NULL,
     color TEXT NOT NULL DEFAULT '#3B5BDB',
     maintainer INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+
+-- Akun Simbelmawa per-pengguna (multi-account). Identitas & peran diambil
+-- langsung dari Simbelmawa; enc_password hanya terisi bila "Ingat saya" dicentang.
+CREATE TABLE IF NOT EXISTS accounts (
+    username TEXT PRIMARY KEY,         -- <kode_pt>-<nomor_mahasiswa>, mis. 001034-2401479
+    nomor TEXT,                        -- nomor_mahasiswa (bagian setelah '-')
+    nama TEXT,                         -- nama lengkap dari Simbelmawa
+    peran TEXT,                        -- peran dari Simbelmawa (Ketua Kelompok / Anggota N)
+    id_personal TEXT,
+    prodi TEXT,
+    enc_password TEXT,                 -- password terenkripsi (Fernet); NULL bila tak diingat
+    remember INTEGER NOT NULL DEFAULT 0,
+    color TEXT NOT NULL DEFAULT '#3B5BDB',
+    maintainer INTEGER NOT NULL DEFAULT 0,
+    last_login REAL,
     created_at REAL NOT NULL
 );
 
@@ -312,6 +329,60 @@ class Store:
             "UPDATE members SET name=?, role=?, initials=?, maintainer=? WHERE id=?",
             (name, role or "Anggota", initials, 1 if maintainer else 0, member_id),
         )
+        self.db.commit()
+
+    # ------------------------------------------------------------- accounts
+    def upsert_account(self, username: str, ident: dict, *, enc_password: str | None,
+                       remember: bool, color: str | None = None,
+                       maintainer: bool | None = None) -> dict:
+        """Simpan/segarkan akun Simbelmawa. `ident` = {nama, peran, nomor, id_personal, prodi}."""
+        existing = self.get_account(username)
+        color = color or (existing["color"] if existing else None) or "#3B5BDB"
+        if maintainer is None:
+            maintainer = (existing["maintainer"] if existing else 0) or \
+                ("ketua" in (ident.get("peran", "") or "").lower())
+        created = existing["created_at"] if existing else self._now()
+        self.db.execute(
+            "INSERT INTO accounts (username, nomor, nama, peran, id_personal, prodi, "
+            "enc_password, remember, color, maintainer, last_login, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(username) DO UPDATE SET nomor=excluded.nomor, nama=excluded.nama, "
+            "peran=excluded.peran, id_personal=excluded.id_personal, prodi=excluded.prodi, "
+            "enc_password=excluded.enc_password, remember=excluded.remember, "
+            "color=excluded.color, maintainer=excluded.maintainer, last_login=excluded.last_login",
+            (username, ident.get("nomor", ""), ident.get("nama", ""), ident.get("peran", ""),
+             ident.get("id_personal", ""), ident.get("prodi", ""), enc_password,
+             1 if remember else 0, color, 1 if maintainer else 0, self._now(), created),
+        )
+        self.db.commit()
+        return self.get_account(username)
+
+    def get_account(self, username: str) -> dict | None:
+        r = self.db.execute("SELECT * FROM accounts WHERE username=?", (username,)).fetchone()
+        return dict(r) if r else None
+
+    def list_accounts(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM accounts ORDER BY maintainer DESC, last_login DESC")]
+
+    def account_for_nomor(self, nomor: str) -> dict | None:
+        if not nomor:
+            return None
+        r = self.db.execute("SELECT * FROM accounts WHERE nomor=?", (str(nomor),)).fetchone()
+        return dict(r) if r else None
+
+    def remembered_accounts(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM accounts WHERE remember=1 AND enc_password IS NOT NULL")]
+
+    def clear_remember(self, username: str) -> None:
+        """Lupakan password tersimpan (mis. saat logout) tapi pertahankan baris akun."""
+        self.db.execute(
+            "UPDATE accounts SET remember=0, enc_password=NULL WHERE username=?", (username,))
+        self.db.commit()
+
+    def forget_account(self, username: str) -> None:
+        self.db.execute("DELETE FROM accounts WHERE username=?", (username,))
         self.db.commit()
 
     # ---------------------------------------------------------------- arsip

@@ -1,0 +1,119 @@
+# PKM Manager — Simbelmawa Logbook & Arsip Tim
+
+Aplikasi tim untuk **mengisi**, **mengarsip**, dan **menyinkronkan** Logbook
+Kegiatan & Keuangan ke [Simbelmawa](https://simbelmawa.kemdiktisaintek.go.id).
+Satu workspace dibagi beberapa anggota: anggota cukup **drop berkas**, satu
+**maintainer** menariknya ke tabel logbook (dibantu **AI**) lalu sinkron ke
+Simbelmawa. UI penuh (sidebar, dashboard, tabel inline-edit, tema gelap/terang)
+tanpa npm/build — Jinja + HTMX saja.
+
+> Hanya untuk akun & data milik sendiri. Tool ini membungkus API resmi yang sama
+> yang dipakai web Simbelmawa — token & data tidak dikirim ke mana pun selain ke
+> server Simbelmawa (dan, bila diaktifkan, ke Gemini untuk membaca nota).
+
+## Fitur
+
+- **Dashboard tim** — ringkasan kegiatan/keuangan, antrian pending, draft AI, bar sinkronisasi, aktivitas terakhir.
+- **Drop Arsip** — anggota men-drop foto/nota + catatan singkat ke antrian maintainer (bukan langsung ke Simbelmawa).
+- **Logbook Kegiatan & Keuangan** — tabel inline-edit, baris kosong otomatis, total terhitung, chip status (pending/sinkron/error/AI).
+- **AI (opsional, Gemini)** — "Baca nota" mengekstrak item/harga/qty dari struk; autofill draft kegiatan. Hasil AI **selalu** ditandai *perlu review* dan tak pernah ditulis langsung ke server.
+- **Anggota** — kelola tim, pilih "kamu masuk sebagai siapa", pilih proyek aktif.
+- **Sinkron Simbelmawa** — push antrian pending, tarik (pull) entri server, hapus entri server.
+
+## Arsitektur
+
+```
+  Browser (UI HTMX)  ──►  FastAPI (backend-proxy, pegang token)  ──►  API Simbelmawa
+   sidebar/dashboard      Store SQLite (antrian + arsip +              (Laravel, JWT)
+   tabel inline-edit       members + cache remote)              ──►  Gemini API (opsional)
+                          Synchronizer (push/pull) · app/ai.py        (baca nota / draft)
+```
+
+Kenapa pakai backend-proxy: API Simbelmawa tidak bisa dipanggil langsung dari
+browser origin lain (CORS) dan token JWT tidak boleh bocor ke front-end publik.
+Backend kecil ini yang memegang token dan meneruskan request.
+
+## Setup (sekali)
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env      # lalu isi username & password
+```
+
+## Jalankan UI web
+
+```bash
+uvicorn app.main:app --reload
+# buka http://127.0.0.1:8000
+```
+
+Login web sekarang **multi-akun**: tiap anggota masuk dengan **akun Simbelmawa-nya
+sendiri** di halaman `/login`. Nama & peran (Ketua/Anggota) **diambil otomatis dari
+Simbelmawa** — tak perlu diisi manual. Centang **"Ingat saya"** supaya sesi pulih
+sendiri setelah server restart (password disimpan terenkripsi pakai `SECRET_KEY`).
+Login Simbelmawa inilah gerbang aplikasinya; proyek asli + roster tim muncul setelah
+masuk, dan proyek aktif dipilih di halaman **Anggota → Proyek aktif**.
+
+Alur tim:
+
+1. **Anggota** buka **Drop Arsip** → pilih jenis (kegiatan/keuangan) → lampirkan
+   berkas + catatan singkat → "Kirim ke maintainer". Masuk antrian **Arsip masuk**.
+2. **Maintainer** buka **Kegiatan**/**Keuangan** → "Tarik ke tabel" dari rail arsip,
+   atau ketik langsung di baris kosong paling bawah (baris baru muncul otomatis).
+3. Klik **AI** (kegiatan) / **Baca nota** (keuangan) untuk isi otomatis → baris
+   ditandai **AI · review** → anggota **terima** (✓) → jadi `pending`.
+4. **Sinkron** (per tabel atau "Sinkron semua" di topbar) → `pending → synced`
+   (sukses) atau `error`. "Tarik dari server" menampilkan entri yang sudah ada.
+
+### AI (opsional)
+
+Isi `GEMINI_API_KEY` di `.env` (gratis di <https://aistudio.google.com/apikey>) untuk
+ekstraksi nota & draft kegiatan dengan Gemini. **Tanpa kunci**, fitur tetap berfungsi
+dengan tebakan heuristik lokal (akurasi rendah, ditandai keyakinan kecil) sehingga UI
+bisa didemokan offline. AI tidak butuh dependency tambahan (pakai `httpx`).
+
+## Jalankan via CLI / cron
+
+```bash
+python cli.py login                                  # tes login
+python cli.py projects                               # ambil id_usulan
+python cli.py import-keuangan <id_usulan> data.csv   # bulk import dari CSV
+python cli.py sync keuangan <id_usulan>              # push antrian pending
+python cli.py pull kegiatan <id_usulan>              # lihat isi di server
+```
+
+## Deploy online (akses tim 5 orang)
+
+Lihat **[DEPLOY.md](DEPLOY.md)** — panduan ke Google Cloud Compute Engine
+**Always Free `e2-micro`** ($0, tanpa Docker): Python venv + uvicorn (systemd) + Caddy
+native (HTTPS otomatis). Tinggal jalankan **`bash deploy/setup.sh`** di VM.
+
+Gerbangnya adalah **login Simbelmawa per-akun** — tanpa akun yang valid, semua
+halaman dialihkan ke `/login`, jadi tak ada URL yang kebuka untuk publik. Set
+`SECRET_KEY` tetap di `.env` saat online (dipakai tanda tangan cookie **dan**
+enkripsi password "Ingat saya") supaya sesi tetap valid antar-deploy. DB + uploads
+ditaruh di `DATA_DIR` (volume persisten saat deploy).
+
+## API yang dibungkus (hasil reverse-engineer SPA resmi)
+
+| Operasi | Endpoint |
+|---|---|
+| Login | `POST /api/auth/login` (multipart: `username`,`password`) → `access_token` (5 jam) |
+| List logbook | `GET /api/mahasiswa/logbook-{kegiatan\|keuangan}` |
+| List entri | `GET /api/mahasiswa/logbook-{jenis}/{id_usulan}/isi-logbook?page=N` |
+| Buat entri | `POST /api/mahasiswa/logbook-{jenis}/{id_usulan}/isi-logbook` (multipart) |
+| Edit entri | `POST .../isi-logbook/{entry_id}` + `_method=PATCH` |
+
+Field **kegiatan**: `kegiatan_yg_dilakukan`, `persentase_capaian`,
+`menit_pelaksanaan`, `tgl_pelaksanaan` (YYYY-MM-DD), `berkas_catatan_harian[]`.
+
+Field **keuangan**: `keterangan`, `tgl_transaksi` (YYYY-MM-DD), `satuan`,
+`harga_satuan`, `qty`, `total`, `berkas_catatan_keuangan[]`.
+
+## Catatan
+
+- **OTP**: sebagian akun minta OTP email saat login. Akun yang dites tidak.
+  Kalau akunmu minta OTP, login manual di web lalu pakai `client.set_token(token)`.
+- **Berkas**: endpoint menerima PDF/DOCX/gambar, boleh banyak file. Kalau logbook
+  mewajibkan lampiran, isi field berkas saat menambah entri.
+- File `.env`, database, dan `uploads/` di-gitignore.

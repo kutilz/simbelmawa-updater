@@ -73,8 +73,14 @@
           <span class="badge">{{ total_pending }}</span></button>
       </form>
       <div class="userbox">
-        <div class="who"><b>{{ me.name }}</b><br><small>{{ me.role }}</small></div>
-        <div class="avatar" style="width:34px;height:34px;font-size:12px;background:{{ me.color }}">{{ me.initials }}</div>
+        <div class="who">
+          <b>{{ me.name }}</b><br>
+          <small>{{ me.role or 'Anggota' }}{% if me.maintainer %} · maintainer{% endif %}</small>
+        </div>
+        <div class="avatar" style="width:34px;height:34px;font-size:12px;background:{{ me.color }}" title="{{ me.id }}">{{ me.initials }}</div>
+        <form method="post" action="/logout">
+          <button class="btn ghost sm" title="Keluar akun Simbelmawa" style="padding:6px 10px">Keluar</button>
+        </form>
       </div>
     </header>
 

@@ -18,15 +18,16 @@ echo "==> Project: $APP_DIR (user: $SVC_USER)"
 # --- 0. .env wajib ada & terisi -------------------------------------------
 if [ ! -f .env ]; then
   cp .env.example .env
-  echo "!! .env baru dibuat. Edit dulu (APP_PASSWORD, SECRET_KEY, SITE_ADDRESS,"
-  echo "   SIMBELMAWA_USERNAME/PASSWORD), lalu jalankan skrip ini lagi."
+  echo "!! .env baru dibuat. Edit dulu (SECRET_KEY, SITE_ADDRESS,"
+  echo "   SIMBELMAWA_USERNAME/PASSWORD opsional), lalu jalankan skrip ini lagi."
   exit 1
 fi
 get_env() { grep -E "^$1=" .env | head -1 | cut -d= -f2-; }
 SITE_ADDRESS="$(get_env SITE_ADDRESS)"
-APP_PASSWORD="$(get_env APP_PASSWORD)"
+SECRET_KEY="$(get_env SECRET_KEY)"
 [ -z "$SITE_ADDRESS" ] && { echo "!! SITE_ADDRESS kosong di .env"; exit 1; }
-[ -z "$APP_PASSWORD" ] && echo "!! PERINGATAN: APP_PASSWORD kosong -> app KEBUKA untuk publik."
+[ -z "$SECRET_KEY" ] && echo "!! PERINGATAN: SECRET_KEY kosong -> dibuat otomatis ke data/secret.key. Set tetap di .env kalau data/ tak persisten antar-deploy."
+echo "   Gerbang akses = login Simbelmawa per-akun (tiap anggota login sendiri)."
 
 # --- 1. dependencies sistem ------------------------------------------------
 echo "==> apt: python, venv, caddy prerequisites"

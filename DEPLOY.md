@@ -76,14 +76,17 @@ nano .env
 ```
 
 ```ini
+# Opsional: dipakai CLI + prefill username form login. Login web per-akun.
 SIMBELMAWA_USERNAME=001034-2401479
-SIMBELMAWA_PASSWORD=916629
-APP_PASSWORD=<password-bersama-tim>                 # WAJIB diisi saat online
+SIMBELMAWA_PASSWORD=<password-akun-cli>
 SECRET_KEY=<hasil: python3 -c "import secrets;print(secrets.token_hex(32))">
 SITE_ADDRESS=34-66-10-20.sslip.io                   # IP VM, titik -> strip
 ```
 
-> ⚠️ Tanpa `APP_PASSWORD`, app kebuka untuk siapa pun yang tahu URL-nya. Wajib diisi.
+> 🔒 Gerbangnya adalah **login Simbelmawa per-akun**: tanpa akun valid, semua halaman
+> dialihkan ke `/login`, jadi URL tidak kebuka untuk publik. **Set `SECRET_KEY` tetap**
+> (jangan dikosongkan saat online) — selain tanda tangan cookie, ia juga mengenkripsi
+> password "Ingat saya"; kalau berubah tiap deploy, sesi tersimpan jadi tak terbaca.
 
 ## 5. Jalankan skrip provisioning (tanpa Docker)
 
@@ -139,6 +142,6 @@ Dengan salah satu ini, di `gcloud` buat VM tambahkan `--no-address` (tanpa IP pu
 
 ## Catatan keamanan
 
-- Ganti `APP_PASSWORD` itu kunci satu-satunya pelindung akun PKM kamu di internet. Pilih yang kuat, bagikan ke 5 orang lewat jalur privat.
-- Akun Simbelmawa dipakai bersama (1 akun, 1 logbook) — wajar untuk PKM. Kalau token kebuang/expired, app auto-login ulang dari `.env`.
+- Gerbangnya **login Simbelmawa per-akun**: tiap anggota masuk dengan akunnya sendiri, jadi tak ada password bersama yang bocor-prone. Token Simbelmawa (5 jam) auto-refresh selama sesi.
+- **"Ingat saya"** menyimpan password terenkripsi (Fernet, kunci dari `SECRET_KEY`) di `data/` supaya sesi pulih setelah restart. Jaga `SECRET_KEY` rahasia & stabil; `data/secret.key` (fallback bila `SECRET_KEY` kosong) jangan di-commit. DB berisi password terenkripsi — lindungi volume `DATA_DIR`.
 - Mau lebih ketat lagi: batasi firewall GCP ke rentang IP kampus/tim, atau pakai Tailscale dan jangan buka 80/443 publik sama sekali.

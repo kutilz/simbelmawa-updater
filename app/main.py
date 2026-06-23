@@ -15,10 +15,8 @@ atau lewat form login di UI. Tanpa login pun UI tetap jalan dengan proyek "DEMO"
 
 from __future__ import annotations
 
-import hmac
 import json
 import os
-import secrets
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -31,6 +29,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
 from app import ai
+from app.auth import AuthManager, color_for, initials, load_secret_key
 from simbelmawa import (
     AuthError,
     OTPRequired,
@@ -49,15 +48,15 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 UPLOAD_DIR = DATA_DIR / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
 
-APP_PASSWORD = os.getenv("APP_PASSWORD", "")
-SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_hex(32)
-PUBLIC_PATHS = ("/app-login", "/static", "/healthz")
+SECRET_KEY = load_secret_key(DATA_DIR, os.getenv("SECRET_KEY"))
+PUBLIC_PATHS = ("/login", "/static", "/healthz")
 
 DEMO_PROJECT = {
     "id_usulan": "DEMO",
     "judul": os.getenv("DEMO_TITLE", "Pemantau Kualitas Udara IoT untuk Kawasan Industri"),
     "skema": "PKM-KC",
     "tahun": "2026",
+    "roster": [],
 }
 
 app = FastAPI(title="PKM Manager — Simbelmawa Logbook")
@@ -66,109 +65,52 @@ templates = Jinja2Templates(directory=str(ROOT / "app" / "templates"))
 
 store = Store(DATA_DIR / "simbelmawa.db")
 store.seed_members()
+auth = AuthManager(store, SECRET_KEY)
 
 
 @app.middleware("http")
 async def _gate(request: Request, call_next):
-    if APP_PASSWORD and not request.session.get("auth"):
-        if not request.url.path.startswith(PUBLIC_PATHS):
-            if request.method == "GET":
-                return RedirectResponse("/app-login")
-            return Response("Perlu login", status_code=401)
+    """Login Simbelmawa adalah gerbangnya: tanpa akun aktif -> /login."""
+    if request.url.path.startswith(PUBLIC_PATHS):
+        return await call_next(request)
+    username = request.session.get("username")
+    if username and get_client(request) is None:
+        # sesi basi: server restart tanpa "Ingat saya", atau password berubah
+        request.session.pop("username", None)
+        username = None
+    if not username:
+        if request.method == "GET":
+            return RedirectResponse("/login")
+        return Response("Perlu login Simbelmawa", status_code=401)
     return await call_next(request)
 
 
 app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, max_age=14 * 24 * 3600)
 
 
-# ------------------------------------------------------------ akses tim (gate)
 @app.get("/healthz")
 def healthz():
     return {"ok": True}
 
 
-@app.get("/app-login", response_class=HTMLResponse)
-def app_login_form(request: Request):
-    if not APP_PASSWORD:
-        return RedirectResponse("/")
-    return templates.TemplateResponse(
-        "app_login.html", {"request": request, "error": request.query_params.get("e")}
-    )
-
-
-@app.post("/app-login")
-def app_login(request: Request, password: str = Form(...)):
-    if APP_PASSWORD and hmac.compare_digest(password, APP_PASSWORD):
-        request.session["auth"] = True
-        return RedirectResponse("/", status_code=303)
-    return RedirectResponse("/app-login?e=1", status_code=303)
-
-
-@app.post("/app-logout")
-def app_logout(request: Request):
-    request.session.clear()
-    return RedirectResponse("/app-login", status_code=303)
-
-
-# ----------------------------------------------------- klien Simbelmawa global
-_client: SimbelmawaClient | None = None
-_login_error: str | None = None
-_proj_cache: dict = {"list": None, "ts": 0.0}
-
-
-def get_client() -> SimbelmawaClient | None:
-    return _client
-
-
-def try_login(username: str, password: str) -> str | None:
-    global _client, _login_error
-    c = SimbelmawaClient(username, password)
-    try:
-        c.login()
-    except (OTPRequired, AuthError) as e:
-        _login_error = str(e)
-        return _login_error
-    except Exception as e:
-        _login_error = f"Gagal terhubung: {e}"
-        return _login_error
-    _client = c
-    _login_error = None
-    _proj_cache["list"] = None  # paksa refresh
-    return None
+# ----------------------------------------------------- klien Simbelmawa (multi-akun)
+def get_client(request: Request) -> SimbelmawaClient | None:
+    return auth.client_for(request.session.get("username"))
 
 
 @app.on_event("startup")
-def _auto_login():
-    u, p = os.getenv("SIMBELMAWA_USERNAME"), os.getenv("SIMBELMAWA_PASSWORD")
-    if u and p:
-        try_login(u, p)
+def _warm():
+    """Pra-login akun yang diingat supaya sesi mereka pulih setelah restart."""
+    auth.warm_remembered()
 
 
-def _projects(force: bool = False) -> list[dict]:
-    """Daftar proyek/usulan dari Simbelmawa (cache 60 dtk). [] bila tak login."""
-    c = get_client()
-    if not c:
-        return []
-    if not force and _proj_cache["list"] is not None and time.time() - _proj_cache["ts"] < 60:
-        return _proj_cache["list"]
-    try:
-        seen: dict[str, dict] = {}
-        for p in c.list_kegiatan() + c.list_keuangan():
-            idu = p["id_usulan_kegiatan"]
-            seen.setdefault(idu, {
-                "id_usulan": idu,
-                "judul": p.get("judul", "(tanpa judul)"),
-                "skema": p.get("nama_skema", ""),
-                "tahun": str(p.get("tahun", "")),
-            })
-        _proj_cache.update(list=list(seen.values()), ts=time.time())
-    except SimbelmawaError:
-        _proj_cache.update(list=[], ts=time.time())
-    return _proj_cache["list"]
+def _projects(request: Request, force: bool = False) -> list[dict]:
+    """Daftar proyek (beserta roster) milik akun yang sedang login. [] bila tak login."""
+    return auth.projects(request.session.get("username"), force=force)
 
 
 def _active_project(request: Request) -> dict:
-    projects = _projects() or [DEMO_PROJECT]
+    projects = _projects(request) or [DEMO_PROJECT]
     chosen = request.session.get("project")
     for p in projects:
         if p["id_usulan"] == chosen:
@@ -178,12 +120,48 @@ def _active_project(request: Request) -> dict:
 
 # --------------------------------------------------------------------- shell
 def _me(request: Request) -> dict:
-    members = store.list_members()
-    uid = request.session.get("user_id")
-    for m in members:
-        if m["id"] == uid:
-            return m
-    return members[0] if members else {"name": "—", "role": "", "initials": "?", "color": "#3B5BDB", "maintainer": 0}
+    """Identitas pengguna yang login — nama & peran diambil dari Simbelmawa."""
+    username = request.session.get("username")
+    acc = store.get_account(username) if username else None
+    if acc:
+        nama = acc["nama"] or acc["username"]
+        return {"id": acc["username"], "name": nama, "role": acc["peran"] or "",
+                "initials": initials(nama), "color": acc["color"],
+                "maintainer": acc["maintainer"], "nomor": acc["nomor"] or ""}
+    return {"id": "", "name": "—", "role": "", "initials": "?",
+            "color": "#3B5BDB", "maintainer": 0, "nomor": ""}
+
+
+def _roster_rows(request: Request) -> list[dict]:
+    """Roster tim proyek aktif: orang dari Simbelmawa + anggota manual (cadangan)."""
+    proj = _active_project(request)
+    idu = proj["id_usulan"]
+    me = _me(request)
+    rows: list[dict] = []
+    seen = set()
+    for person in proj.get("roster", []):
+        name = person["name"]
+        acc = store.account_for_nomor(person["nomor"])
+        rows.append({
+            "id": person["nomor"], "name": name, "role": person["role"],
+            "initials": initials(name),
+            "color": acc["color"] if acc else color_for(person["nomor"] or name),
+            "maintainer": 1 if (person["ketua"] or (acc and acc["maintainer"])) else 0,
+            "prodi": person["prodi"], "contrib": len(store.list_arsip(idu, oleh=name)),
+            "is_me": bool(me.get("nomor")) and person["nomor"] == me["nomor"],
+            "active": acc is not None, "source": "simbelmawa", "ketua": person["ketua"],
+        })
+        seen.add(name)
+    for m in store.list_members():            # anggota manual (override/cadangan)
+        if m["name"] in seen:
+            continue
+        rows.append({
+            "id": m["id"], "name": m["name"], "role": m["role"], "initials": m["initials"],
+            "color": m["color"], "maintainer": m["maintainer"], "prodi": "",
+            "contrib": len(store.list_arsip(idu, oleh=m["name"])),
+            "is_me": False, "active": False, "source": "manual", "ketua": False,
+        })
+    return rows
 
 
 def _set_flash(request: Request, msg: str) -> None:
@@ -195,22 +173,20 @@ def _shell(request: Request, screen: str, **extra) -> dict:
     idu = proj["id_usulan"]
     kc = store.counts("kegiatan", idu)
     uc = store.counts("keuangan", idu)
-    members = store.list_members()
     me = _me(request)
+    roster = _roster_rows(request)
     base = {
         "request": request,
         "screen": screen,
-        "logged_in": get_client() is not None,
-        "login_error": _login_error,
-        "username": os.getenv("SIMBELMAWA_USERNAME", ""),
-        "gated": bool(APP_PASSWORD),
+        "logged_in": get_client(request) is not None,
         "theme": request.session.get("theme", "light"),
-        "members": members,
-        "member_count": len(members),
+        "members": roster,
+        "member_rows": roster,
+        "member_count": len(roster),
         "me": me,
         "user_first": me["name"].split(" ")[0] if me.get("name") and me["name"] != "—" else "",
         "project": proj,
-        "projects": _projects() or [DEMO_PROJECT],
+        "projects": _projects(request) or [DEMO_PROJECT],
         "keg_pending": kc["pending"], "keu_pending": uc["pending"],
         "total_pending": kc["pending"] + uc["pending"],
         "arsip_pending": len(store.list_arsip(idu, processed=False)),
@@ -225,22 +201,48 @@ def _back(request: Request, default: str = "/") -> str:
     return request.headers.get("referer") or default
 
 
-# ------------------------------------------------------ login Simbelmawa (UI)
+# ------------------------------------------------------ login Simbelmawa (multi-akun)
+@app.get("/login", response_class=HTMLResponse)
+def login_form(request: Request):
+    if request.session.get("username") and get_client(request) is not None:
+        return RedirectResponse("/")
+    return templates.TemplateResponse("login.html", {
+        "request": request,
+        "error": request.session.pop("login_err", None),
+        "username": request.session.get("last_username", os.getenv("SIMBELMAWA_USERNAME", "")),
+        "theme": request.session.get("theme", "light"),
+    })
+
+
 @app.post("/login")
-def login(request: Request, username: str = Form(...), password: str = Form(...)):
-    err = try_login(username, password)
-    _set_flash(request, "Tersambung ke Simbelmawa ✓" if not err else err)
+def login_submit(request: Request, username: str = Form(...),
+                 password: str = Form(...), remember: str = Form("")):
+    request.session["last_username"] = username.strip()
+    try:
+        acc = auth.login(username, password, bool(remember))
+    except OTPRequired as e:
+        request.session["login_err"] = str(e)
+        return RedirectResponse("/login", status_code=303)
+    except AuthError as e:
+        request.session["login_err"] = str(e)
+        return RedirectResponse("/login", status_code=303)
+    except SimbelmawaError as e:
+        request.session["login_err"] = f"Gagal terhubung ke Simbelmawa: {e}"
+        return RedirectResponse("/login", status_code=303)
+    except Exception as e:  # noqa: BLE001
+        request.session["login_err"] = f"Gagal login: {e}"
+        return RedirectResponse("/login", status_code=303)
+    request.session["username"] = acc["username"]
+    request.session.pop("project", None)  # mulai dari proyek default akun ini
+    _set_flash(request, f"Halo {acc['nama'] or acc['username']} 👋 — masuk sebagai {acc['peran'] or 'anggota'}")
     return RedirectResponse("/", status_code=303)
 
 
 @app.post("/logout")
 def logout(request: Request):
-    global _client
-    if _client:
-        _client.close()
-    _client = None
-    _set_flash(request, "Keluar dari Simbelmawa")
-    return RedirectResponse("/", status_code=303)
+    auth.logout(request.session.get("username"))
+    request.session.clear()
+    return RedirectResponse("/login", status_code=303)
 
 
 # ----------------------------------------------------- preferensi sesi (UI)
@@ -248,12 +250,6 @@ def logout(request: Request):
 def toggle_theme(request: Request):
     cur = request.session.get("theme", "light")
     request.session["theme"] = "dark" if cur == "light" else "light"
-    return RedirectResponse(_back(request), status_code=303)
-
-
-@app.post("/whoami")
-def set_whoami(request: Request, member_id: int = Form(...)):
-    request.session["user_id"] = member_id
     return RedirectResponse(_back(request), status_code=303)
 
 
@@ -310,10 +306,6 @@ def index(request: Request):
     all_pending = kc["pending"] + uc["pending"]
     all_ai = kc["ai"] + uc["ai"]
     all_total = max(1, kc["total"] + uc["total"])
-    members = store.list_members()
-    member_rows = [{
-        **m, "contrib": len(store.list_arsip(idu, oleh=m["name"])),
-    } for m in members]
     ctx = _shell(
         request, "dashboard",
         kc=kc, uc=uc,
@@ -324,7 +316,6 @@ def index(request: Request):
         bar_pending=round(all_pending / all_total * 100, 1),
         bar_ai=round(all_ai / all_total * 100, 1),
         activity=_activity(idu),
-        member_rows=member_rows,
         fetch_error=request.query_params.get("e"),
     )
     return templates.TemplateResponse("dashboard.html", ctx)
@@ -333,10 +324,7 @@ def index(request: Request):
 # ------------------------------------------------------------------- TEAM
 @app.get("/team", response_class=HTMLResponse)
 def team_page(request: Request):
-    idu = _active_project(request)["id_usulan"]
-    member_rows = [{**m, "contrib": len(store.list_arsip(idu, oleh=m["name"]))}
-                   for m in store.list_members()]
-    return templates.TemplateResponse("team.html", _shell(request, "team", member_rows=member_rows))
+    return templates.TemplateResponse("team.html", _shell(request, "team"))
 
 
 @app.post("/team/add")
@@ -663,7 +651,7 @@ def _remote_view(jenis: str, id_usulan: str):
 @app.post("/sync-all")
 def sync_all_both(request: Request):
     idu = _active_project(request)["id_usulan"]
-    c = get_client()
+    c = get_client(request)
     if not c:
         _set_flash(request, "Belum login Simbelmawa — tak bisa sinkron")
         return RedirectResponse(_back(request), status_code=303)
@@ -675,7 +663,7 @@ def sync_all_both(request: Request):
 
 @app.post("/{jenis}/{id_usulan}/sync")
 def sync_jenis(request: Request, jenis: str, id_usulan: str):
-    c = get_client()
+    c = get_client(request)
     if c:
         res = Synchronizer(c, store).push(jenis, id_usulan=id_usulan)
         _set_flash(request, f"Sinkron selesai: {res.ok} sukses, {res.failed} gagal")
@@ -686,7 +674,7 @@ def sync_jenis(request: Request, jenis: str, id_usulan: str):
 
 @app.post("/{jenis}/{id_usulan}/row/{row_id}/sync")
 def sync_one(request: Request, jenis: str, id_usulan: str, row_id: int):
-    c = get_client()
+    c = get_client(request)
     if c:
         Synchronizer(c, store).push_one(jenis, row_id)
     return RedirectResponse(f"/{jenis}/{id_usulan}", status_code=303)
@@ -694,7 +682,7 @@ def sync_one(request: Request, jenis: str, id_usulan: str, row_id: int):
 
 @app.post("/{jenis}/{id_usulan}/pull")
 def pull(request: Request, jenis: str, id_usulan: str):
-    c = get_client()
+    c = get_client(request)
     if c:
         try:
             Synchronizer(c, store).pull(jenis, id_usulan)
@@ -706,7 +694,7 @@ def pull(request: Request, jenis: str, id_usulan: str):
 
 @app.post("/{jenis}/{id_usulan}/remote/{entry_id}/delete")
 def remote_delete(request: Request, jenis: str, id_usulan: str, entry_id: str):
-    c = get_client()
+    c = get_client(request)
     if c:
         s = Synchronizer(c, store)
         try:

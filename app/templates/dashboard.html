@@ -6,16 +6,10 @@
   <p class="lead">Ringkasan progres logbook, arsip masuk, dan status sinkronisasi ke Simbelmawa.</p>
 
   {% if not logged_in %}
-  <div class="banner">
-    <span>⚠️ Belum login Simbelmawa — entri tersimpan lokal, sinkron nonaktif. Proyek aktif: <b>{{ project.id_usulan }}</b>.</span>
-    <form method="post" action="/login">
-      <input name="username" placeholder="username" value="{{ username }}" required>
-      <input name="password" type="password" placeholder="password" required>
-      <button class="btn sm primary">Masuk</button>
-    </form>
+  <div class="banner error">
+    <span>⚠️ Sesi Simbelmawa terputus — sinkron nonaktif. <a href="/login">Login ulang</a> untuk menyambung kembali.</span>
   </div>
   {% endif %}
-  {% if login_error %}<div class="banner error">{{ login_error }}</div>{% endif %}
 
   <div class="cards4">
     <div class="card stat">
