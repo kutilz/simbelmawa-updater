@@ -1,0 +1,22 @@
+name: Deploy to GCP VM
+
+on:
+  push:
+    branches: [master]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          script: |
+            cd ~/simbelmawa-updater
+            git pull origin master
+            ./.venv/bin/pip install -r requirements.txt -q
+            sudo systemctl restart simbelmawa
+            echo "Deploy selesai: $(date)"
