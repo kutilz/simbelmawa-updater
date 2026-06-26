@@ -5,7 +5,7 @@
   <div class="flexbar">
     <div>
       <h1>Logbook Kegiatan</h1>
-      <p class="lead" style="margin:0">Ketik di baris kosong paling bawah untuk menambah otomatis. Lampirkan berkas lalu klik <strong style="color:var(--ai)">AI</strong> untuk isi otomatis.</p>
+      <p class="lead" style="margin:0">Rancang jadwal di <strong>Timeline</strong> (boleh dibuat AI), isi detail di <strong>Tabel</strong>. Penanda 💰 datang dari Logbook Keuangan.</p>
     </div>
     <form method="post" action="/kegiatan/{{ id_usulan }}/sync">
       <button class="btn {{ 'primary' if counts.pending else '' }}" {{ 'disabled' if not counts.pending }}>
@@ -13,33 +13,59 @@
     </form>
   </div>
 
-  {% include "_keg_table.html" %}
+  <div class="tabs">
+    <button type="button" class="tab on" data-pane="timeline">📅 Timeline</button>
+    <button type="button" class="tab" data-pane="tabel">▤ Tabel{% if counts.pending %} · {{ counts.pending }}{% endif %}</button>
+  </div>
 
-  <div class="card" style="margin-top:16px">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-      <h2>Di server Simbelmawa</h2>
-      <form method="post" action="/kegiatan/{{ id_usulan }}/pull">
-        <button class="btn ghost sm">↓ Tarik dari server</button></form>
+  <div class="tabpane" data-pane="timeline">
+    {% include "_timeline.html" %}
+  </div>
+
+  <div class="tabpane" data-pane="tabel" hidden>
+    {% include "_keg_table.html" %}
+
+    <div class="card" style="margin-top:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <h2>Di server Simbelmawa</h2>
+        <form method="post" action="/kegiatan/{{ id_usulan }}/pull">
+          <button class="btn ghost sm">↓ Tarik dari server</button></form>
+      </div>
+      {% if remote_rows is none %}
+        <p class="muted" style="font-size:12.5px">Belum ditarik. Klik "Tarik dari server".</p>
+      {% elif not remote_rows %}
+        <p class="muted" style="font-size:12.5px">Server kosong (belum ada entri).</p>
+      {% else %}
+        <div class="remote-list">
+        {% for e in remote_rows %}
+        <div class="row-line" style="align-items:center">
+          <span class="chip chip-synced">di server</span>
+          <span style="flex:1;font-size:12.5px">{{ e.label }}</span>
+          {% if e.id %}
+          <form method="post" action="/kegiatan/{{ id_usulan }}/remote/{{ e.id }}/delete"
+                onsubmit="return confirm('Hapus entri ini DARI SERVER Simbelmawa? Tidak bisa dibatalkan.')">
+            <button class="iconbtn del" title="Hapus di server">{% include "icons/x.svg" %}</button></form>
+          {% endif %}
+        </div>
+        {% endfor %}
+        </div>
+      {% endif %}
     </div>
-    {% if remote_rows is none %}
-      <p class="muted" style="font-size:12.5px">Belum ditarik. Klik "Tarik dari server".</p>
-    {% elif not remote_rows %}
-      <p class="muted" style="font-size:12.5px">Server kosong (belum ada entri).</p>
-    {% else %}
-      <div class="remote-list">
-      {% for e in remote_rows %}
-      <div class="row-line" style="align-items:center">
-        <span class="chip chip-synced">di server</span>
-        <span style="flex:1;font-size:12.5px">{{ e.label }}</span>
-        {% if e.id %}
-        <form method="post" action="/kegiatan/{{ id_usulan }}/remote/{{ e.id }}/delete"
-              onsubmit="return confirm('Hapus entri ini DARI SERVER Simbelmawa? Tidak bisa dibatalkan.')">
-          <button class="iconbtn del" title="Hapus di server">{% include "icons/x.svg" %}</button></form>
-        {% endif %}
-      </div>
-      {% endfor %}
-      </div>
-    {% endif %}
   </div>
 </div>
+<div id="drawer-host"></div>
+<script>
+(function(){
+  var page = document.currentScript.closest('.page');
+  page.querySelectorAll('.tab').forEach(function(t){
+    t.addEventListener('click', function(){
+      page.querySelectorAll('.tab').forEach(function(x){ x.classList.remove('on'); });
+      t.classList.add('on');
+      page.querySelectorAll('.tabpane').forEach(function(p){
+        p.hidden = (p.dataset.pane !== t.dataset.pane);
+      });
+    });
+  });
+})();
+</script>
 {% endblock %}

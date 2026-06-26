@@ -29,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from app import ai
+from app import ai, pdfview
 from app.auth import AuthManager, color_for, initials, load_secret_key
 from simbelmawa import (
     AuthError,
@@ -447,8 +447,12 @@ def _save_upload(file: UploadFile | None) -> tuple[str | None, str, str | None]:
     return str(dest), file.filename, None
 
 
-def _serve_berkas(row: dict | None) -> Response:
-    """Sajikan berkas unggahan dengan aman (hanya dari dalam UPLOAD_DIR)."""
+def _serve_berkas(row: dict | None, page: int = 0, raw: bool = False) -> Response:
+    """Sajikan berkas unggahan dengan aman (hanya dari dalam UPLOAD_DIR).
+
+    Untuk PDF (dan bila PyMuPDF tersedia & raw=False): render halaman -> PNG
+    agar bisa ditampilkan sebagai <img> yang zoomable. Selain itu kirim apa adanya.
+    """
     if not row or not row.get("berkas_path"):
         return Response("Tak ada berkas", status_code=404)
     path = Path(row["berkas_path"]).resolve()
@@ -458,6 +462,11 @@ def _serve_berkas(row: dict | None) -> Response:
         return Response("Akses ditolak", status_code=403)
     if not path.is_file():
         return Response("Berkas hilang", status_code=404)
+    if not raw and path.suffix.lower() == ".pdf" and pdfview.available():
+        png = pdfview.render_png(path, page=page)
+        if png is not None:
+            return Response(png, media_type="image/png",
+                            headers={"Cache-Control": "private, max-age=600"})
     return FileResponse(path)
 
 
@@ -543,12 +552,118 @@ def _fragment(request: Request, jenis: str, idu: str, toast: str | None = None) 
     return resp
 
 
+# -------------------------------------------------- timeline / gantt (kegiatan)
+_PLAN_PALETTE = {
+    "indigo": "#4f46e5", "teal": "#0d9488", "amber": "#d97706", "rose": "#e11d48",
+    "violet": "#7c3aed", "cyan": "#0891b2", "lime": "#65a30d", "slate": "#475569",
+}
+_MONTHS_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+              "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
+
+
+def _pdate(val: str | None) -> date | None:
+    if not val:
+        return None
+    try:
+        return datetime.fromisoformat(str(val)[:10]).date()
+    except (ValueError, TypeError):
+        return None
+
+
+def _fmt_short(d: date) -> str:
+    return f"{d.day} {_MONTHS_ID[d.month - 1]}"
+
+
+def _next_month(d: date) -> date:
+    return date(d.year + (1 if d.month == 12 else 0), 1 if d.month == 12 else d.month + 1, 1)
+
+
+def _timeline_data(idu: str) -> dict:
+    """Susun data Gantt: blok rencana + penanda realisasi kegiatan & keuangan."""
+    rencana = store.list_rencana(idu)
+    kegs = store.list("kegiatan", id_usulan=idu)
+    keus = store.list("keuangan", id_usulan=idu)
+
+    blocks_raw, dates = [], []
+    for r in rencana:
+        m, s = _pdate(r["tgl_mulai"]), _pdate(r["tgl_selesai"])
+        if not m:
+            continue
+        if not s or s < m:
+            s = m
+        blocks_raw.append((r, m, s)); dates += [m, s]
+    keg_raw = [(r, _pdate(r["tgl_pelaksanaan"])) for r in kegs]
+    keg_raw = [(r, d) for r, d in keg_raw if d]
+    keu_raw = [(r, _pdate(r["tgl_transaksi"])) for r in keus]
+    keu_raw = [(r, d) for r, d in keu_raw if d]
+    dates += [d for _, d in keg_raw] + [d for _, d in keu_raw]
+
+    today = date.today()
+    if dates:
+        start, end = min(dates) - timedelta(days=3), max(dates) + timedelta(days=3)
+    else:
+        start, end = today - timedelta(days=3), today + timedelta(days=53)
+    if (end - start).days < 28:
+        end = start + timedelta(days=28)
+    span = max(1, (end - start).days)
+
+    def pct(d: date) -> float:
+        return round(max(0.0, min(100.0, (d - start).days / span * 100)), 3)
+
+    months = []
+    cur = date(start.year, start.month, 1)
+    while cur <= end:
+        if cur >= start:
+            months.append({"label": f"{_MONTHS_ID[cur.month - 1]} {str(cur.year)[2:]}",
+                           "left": pct(cur)})
+        cur = _next_month(cur)
+
+    blocks = []
+    for r, m, s in blocks_raw:
+        left = pct(m)
+        width = max(3.0, pct(s + timedelta(days=1)) - left)
+        blocks.append({
+            "id": r["id"], "judul": r["judul"], "catatan": r["catatan"] or "",
+            "sumber": r["sumber"], "promoted": r["promoted"],
+            "left": left, "width": width,
+            "color": _PLAN_PALETTE.get(r["warna"], "#4f46e5"),
+            "range": f"{_fmt_short(m)} – {_fmt_short(s)}",
+        })
+    keg_markers = [{"left": pct(d), "label": r["kegiatan_yg_dilakukan"] or "Kegiatan",
+                    "date": _fmt_short(d), "synced": r["status"] == "synced",
+                    "ai": bool(r.get("ai_draft"))} for r, d in keg_raw]
+    keu_markers = [{"left": pct(d), "label": r["keterangan"] or "Pengeluaran",
+                    "date": _fmt_short(d), "total": _rp(r["total"])} for r, d in keu_raw]
+
+    return {
+        "blocks": blocks, "months": months,
+        "keg_markers": keg_markers, "keu_markers": keu_markers,
+        "today_left": pct(today) if start <= today <= end else None,
+        "range_label": f"{_fmt_short(start)} – {_fmt_short(end)} {end.year}",
+        "has_blocks": bool(blocks),
+        "has_any": bool(blocks or keg_markers or keu_markers),
+        "ai_live": ai.is_live(),
+    }
+
+
+def _timeline_ctx(request: Request, idu: str) -> dict:
+    return {"request": request, "id_usulan": idu, "timeline": _timeline_data(idu)}
+
+
+def _timeline_fragment(request: Request, idu: str, toast: str | None = None) -> Response:
+    resp = templates.TemplateResponse("_timeline.html", _timeline_ctx(request, idu))
+    if toast:
+        resp.headers["HX-Trigger"] = json.dumps({"show-toast": {"msg": toast}})
+    return resp
+
+
 @app.get("/kegiatan/{id_usulan}", response_class=HTMLResponse)
 def kegiatan_page(request: Request, id_usulan: str):
     request.session["project"] = id_usulan
     table = _keg_ctx(request, id_usulan)
     table.pop("request", None)
     ctx = _shell(request, "kegiatan", **table,
+                 timeline=_timeline_data(id_usulan),
                  remote_rows=_remote_view("kegiatan", id_usulan))
     return templates.TemplateResponse("kegiatan.html", ctx)
 
@@ -600,6 +715,8 @@ async def row_edit(request: Request, jenis: str, id_usulan: str, row_id: int):
     form = await request.form()
     data = {k: v for k, v in form.items() if k not in ("jenis", "id_usulan", "row_id")}
     store.update_fields(jenis, row_id, data)
+    # User menyentuh/meninjau baris -> lepas tanda draft AI (pengganti tombol "terima").
+    store.clear_ai_draft(jenis, row_id)
     return _fragment(request, jenis, id_usulan)
 
 
@@ -610,12 +727,30 @@ def row_delete(request: Request, jenis: str, id_usulan: str, row_id: int):
 
 
 # ----------------------------------------------------------------- AI (HTMX)
+def _keg_context(request: Request, idu: str, limit: int = 8) -> str:
+    """Ringkasan proyek + kegiatan terbaru, agar draft AI nyambung linear."""
+    proj = _active_project(request)
+    lines = [f"Proyek: {proj.get('judul', '')} (skema {proj.get('skema', '')}, "
+             f"tahun {proj.get('tahun', '')})."]
+    kegs = store.list("kegiatan", id_usulan=idu)
+    done = [k for k in kegs if (k.get("kegiatan_yg_dilakukan") or "").strip()][:limit]
+    if done:
+        lines.append("Kegiatan tercatat (terbaru dulu):")
+        for k in done:
+            lines.append(f"- {k.get('tgl_pelaksanaan', '')}: {k['kegiatan_yg_dilakukan']}")
+    plans = store.list_rencana(idu)
+    if plans:
+        lines.append("Rencana kasar: " + "; ".join(p["judul"] for p in plans[:limit]))
+    return "\n".join(lines)
+
+
 @app.post("/kegiatan/{id_usulan}/row/{row_id}/ai")
 def keg_ai(request: Request, id_usulan: str, row_id: int):
     row = store.get("kegiatan", row_id)
     if row:
         draft = ai.autofill_kegiatan(note=row["kegiatan_yg_dilakukan"],
-                                     filename=_basename(row["berkas_path"]))
+                                     filename=_basename(row["berkas_path"]),
+                                     context=_keg_context(request, id_usulan))
         # AI hanya menulis deskripsi + tanggal. Capaian/menit TAK dikarang:
         # dikosongkan agar diisi manual, tapi jangan timpa angka yang sudah diisi user.
         fields = {
@@ -631,10 +766,93 @@ def keg_ai(request: Request, id_usulan: str, row_id: int):
                      "Draft AI: deskripsi terisi · isi % capaian & menit manual")
 
 
-@app.post("/{jenis}/{id_usulan}/row/{row_id}/accept")
-def row_accept(request: Request, jenis: str, id_usulan: str, row_id: int):
-    store.accept_draft(jenis, row_id)
-    return _fragment(request, jenis, id_usulan, "Draft diterima · siap disinkron")
+# ------------------------------------------ rencana / draf kasar (timeline, HTMX)
+_VALID_WARNA = set(_PLAN_PALETTE.keys())
+
+
+@app.post("/kegiatan/{id_usulan}/rencana/new")
+def rencana_new(request: Request, id_usulan: str,
+                judul: str = Form(...), tgl_mulai: str = Form(""),
+                tgl_selesai: str = Form(""), warna: str = Form("indigo"),
+                catatan: str = Form("")):
+    if judul.strip():
+        m = _pdate(tgl_mulai) or date.today()
+        s = _pdate(tgl_selesai) or (m + timedelta(days=7))
+        if s < m:
+            s = m + timedelta(days=7)
+        store.add_rencana(id_usulan, judul.strip(), m.isoformat(), s.isoformat(),
+                          warna if warna in _VALID_WARNA else "indigo",
+                          catatan.strip(), sumber="user")
+    return _timeline_fragment(request, id_usulan, "Blok rencana ditambah")
+
+
+@app.get("/kegiatan/{id_usulan}/rencana/{rid}", response_class=HTMLResponse)
+def rencana_edit_open(request: Request, id_usulan: str, rid: int):
+    r = store.get_rencana(rid)
+    if not r:
+        return Response("", status_code=404)
+    return templates.TemplateResponse("_rencana_edit.html", {
+        "request": request, "id_usulan": id_usulan, "r": r,
+        "warna_list": list(_PLAN_PALETTE.items()),
+    })
+
+
+@app.post("/kegiatan/{id_usulan}/rencana/{rid}/edit")
+def rencana_edit(request: Request, id_usulan: str, rid: int,
+                 judul: str = Form(...), tgl_mulai: str = Form(""),
+                 tgl_selesai: str = Form(""), warna: str = Form("indigo"),
+                 catatan: str = Form("")):
+    if judul.strip():
+        m = _pdate(tgl_mulai) or date.today()
+        s = _pdate(tgl_selesai) or m
+        if s < m:
+            s = m
+        store.update_rencana(rid, {
+            "judul": judul.strip(), "tgl_mulai": m.isoformat(),
+            "tgl_selesai": s.isoformat(),
+            "warna": warna if warna in _VALID_WARNA else "indigo",
+            "catatan": catatan.strip(),
+        })
+    return _timeline_fragment(request, id_usulan, "Blok rencana disimpan")
+
+
+@app.post("/kegiatan/{id_usulan}/rencana/{rid}/delete")
+def rencana_delete(request: Request, id_usulan: str, rid: int):
+    store.delete_rencana(rid)
+    return _timeline_fragment(request, id_usulan, "Blok rencana dihapus")
+
+
+@app.post("/kegiatan/{id_usulan}/rencana/{rid}/promote")
+def rencana_promote(request: Request, id_usulan: str, rid: int):
+    """Jadikan blok rencana sebagai entri kegiatan resmi (yang nanti disinkron)."""
+    r = store.get_rencana(rid)
+    if r:
+        store.add("kegiatan", id_usulan, {
+            "kegiatan_yg_dilakukan": r["judul"], "persentase_capaian": "0",
+            "menit_pelaksanaan": "0", "tgl_pelaksanaan": r["tgl_mulai"],
+        }, oleh=_me(request)["name"])
+        store.update_rencana(rid, {"promoted": 1})
+    return _timeline_fragment(
+        request, id_usulan, "Dipromosikan ke logbook · isi capaian & menit di tab Tabel")
+
+
+@app.post("/kegiatan/{id_usulan}/rencana/ai")
+def rencana_ai(request: Request, id_usulan: str):
+    """Generate draf kasar rencana (blok jadwal linear) dengan AI/heuristik.
+
+    Rencana murni perencanaan lokal (tak pernah ke server), jadi terbuka untuk
+    semua anggota — gerbang maintainer hanya untuk aksi yang menyentuh Simbelmawa.
+    """
+    proj = _active_project(request)
+    existing = [p["judul"] for p in store.list_rencana(id_usulan)]
+    plan = ai.plan_kegiatan(judul=proj.get("judul", ""), skema=proj.get("skema", ""),
+                            tahun=str(proj.get("tahun", "")), existing=existing)
+    for b in plan["blocks"]:
+        store.add_rencana(id_usulan, b["judul"], b["tgl_mulai"], b["tgl_selesai"],
+                          b.get("warna", "indigo"), b.get("catatan", ""), sumber="ai")
+    label = "Gemini" if plan["live"] else "heuristik"
+    return _timeline_fragment(
+        request, id_usulan, f"{len(plan['blocks'])} blok rencana dibuat ({label}) — sunting tanggalnya")
 
 
 # ----------------------------------------------- nota drawer (keuangan, HTMX)
@@ -644,31 +862,43 @@ def nota_open(request: Request, id_usulan: str, row_id: int):
     result = ai.read_nota(row.get("berkas_path"), note=row.get("keterangan", ""))
     bpath = row.get("berkas_path") or ""
     ext = Path(bpath).suffix.lower()
+    is_pdf = ext == ".pdf"
+    # PDF dirender jadi gambar bila PyMuPDF ada -> ditampilkan zoomable seperti foto.
+    pdf_as_img = is_pdf and pdfview.available() and bool(bpath)
+    pdf_pages = pdfview.page_count(bpath) if pdf_as_img else 0
+    base_url = f"/keuangan/{id_usulan}/row/{row_id}/file" if bpath else ""
     return templates.TemplateResponse("_nota.html", {
         "request": request, "id_usulan": id_usulan, "row_id": row_id,
         "nota": result, "file": _basename(bpath) or "struk",
-        "file_url": f"/keuangan/{id_usulan}/row/{row_id}/file" if bpath else "",
+        "file_url": base_url,
+        # gambar zoomable bila: berkas memang gambar, ATAU PDF yang bisa dirender
         "is_image": ext in {".jpg", ".jpeg", ".png", ".webp", ".gif"},
-        "is_pdf": ext == ".pdf",
+        "is_pdf": is_pdf,
+        "pdf_as_img": pdf_as_img,
+        "pdf_pages": pdf_pages,
         "ai_label": ai.provider_label(),
     })
 
 
 @app.get("/keuangan/{id_usulan}/row/{row_id}/file")
-def keu_row_file(request: Request, id_usulan: str, row_id: int):
+def keu_row_file(request: Request, id_usulan: str, row_id: int,
+                 page: int = 0, raw: int = 0):
     """Sajikan berkas asli nota untuk verifikasi mata (bukan tiruan AI)."""
-    return _serve_berkas(store.get("keuangan", row_id))
+    return _serve_berkas(store.get("keuangan", row_id), page=page, raw=bool(raw))
 
 
 @app.post("/keuangan/{id_usulan}/row/{row_id}/nota/apply")
 async def nota_apply(request: Request, id_usulan: str, row_id: int):
+    # Nilai sudah bisa diedit & ditinjau user langsung di drawer, jadi simpan
+    # sebagai entri biasa (bukan draft) — siap disinkron tanpa langkah "terima".
     form = await request.form()
-    store.mark_ai_draft("keuangan", row_id, {
+    store.update_fields("keuangan", row_id, {
         "keterangan": form.get("keterangan", ""), "tgl_transaksi": form.get("tgl", ""),
         "satuan": form.get("satuan", ""), "harga_satuan": form.get("harga", ""),
         "qty": form.get("qty", ""), "total": form.get("total", ""),
     })
-    return _fragment(request, "keuangan", id_usulan, "Data nota diterapkan — perlu review")
+    store.clear_ai_draft("keuangan", row_id)
+    return _fragment(request, "keuangan", id_usulan, "Data nota disimpan ke baris ✓")
 
 
 # --------------------------------------------- tarik arsip ke tabel (maintainer)

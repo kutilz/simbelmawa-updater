@@ -88,6 +88,23 @@ CREATE TABLE IF NOT EXISTS accounts (
     created_at REAL NOT NULL
 );
 
+-- Rencana / "draf kasar" kegiatan: blok jadwal di timeline yang TIDAK pernah
+-- disinkron ke Simbelmawa. Murni perencanaan (boleh dibuat AI atau user). Bisa
+-- "dipromosikan" jadi entri kegiatan resmi saat sudah terlaksana.
+CREATE TABLE IF NOT EXISTS rencana (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    id_usulan TEXT NOT NULL,
+    judul TEXT NOT NULL,
+    tgl_mulai TEXT NOT NULL,
+    tgl_selesai TEXT NOT NULL,
+    warna TEXT NOT NULL DEFAULT 'indigo',
+    catatan TEXT,
+    sumber TEXT NOT NULL DEFAULT 'user',   -- 'user' | 'ai'
+    promoted INTEGER NOT NULL DEFAULT 0,    -- 1 = sudah dipromosikan ke logbook
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
 -- Antrian arsip: berkas yang di-"drop" anggota, menunggu ditarik maintainer
 -- ke tabel logbook. processed=1 setelah masuk ke kegiatan/keuangan.
 CREATE TABLE IF NOT EXISTS arsip (
@@ -226,6 +243,18 @@ class Store:
         """Anggota mengonfirmasi draft AI -> jadi entri pending biasa."""
         self.db.execute(
             f"UPDATE {jenis} SET ai_draft=0, status='pending', updated_at=? WHERE id=?",
+            (self._now(), row_id),
+        )
+        self.db.commit()
+
+    def clear_ai_draft(self, jenis: str, row_id: int) -> None:
+        """Lepas tanda draft AI (mis. setelah user mengedit/meninjau baris).
+
+        Hanya menyentuh baris yang memang masih draft, supaya entri 'synced'
+        atau 'error' tak ikut berubah statusnya.
+        """
+        self.db.execute(
+            f"UPDATE {jenis} SET ai_draft=0, updated_at=? WHERE id=? AND ai_draft=1",
             (self._now(), row_id),
         )
         self.db.commit()
@@ -422,6 +451,45 @@ class Store:
 
     def delete_arsip(self, arsip_id: int) -> None:
         self.db.execute("DELETE FROM arsip WHERE id=?", (arsip_id,))
+        self.db.commit()
+
+    # --------------------------------------------------------------- rencana
+    def add_rencana(self, id_usulan: str, judul: str, tgl_mulai: str, tgl_selesai: str,
+                    warna: str = "indigo", catatan: str = "", sumber: str = "user") -> int:
+        now = self._now()
+        cur = self.db.execute(
+            "INSERT INTO rencana (id_usulan, judul, tgl_mulai, tgl_selesai, warna, "
+            "catatan, sumber, promoted, created_at, updated_at) VALUES (?,?,?,?,?,?,?,0,?,?)",
+            (id_usulan, judul, tgl_mulai, tgl_selesai, warna, catatan, sumber, now, now),
+        )
+        self.db.commit()
+        return cur.lastrowid
+
+    def list_rencana(self, id_usulan: str | None = None) -> list[dict]:
+        q, args = "SELECT * FROM rencana", []
+        if id_usulan:
+            q += " WHERE id_usulan=?"; args.append(id_usulan)
+        q += " ORDER BY tgl_mulai ASC, id ASC"
+        return [dict(r) for r in self.db.execute(q, args)]
+
+    def get_rencana(self, rid: int) -> dict | None:
+        r = self.db.execute("SELECT * FROM rencana WHERE id=?", (rid,)).fetchone()
+        return dict(r) if r else None
+
+    def update_rencana(self, rid: int, data: dict[str, Any]) -> None:
+        allowed = ("judul", "tgl_mulai", "tgl_selesai", "warna", "catatan", "promoted")
+        fields = {k: data[k] for k in allowed if k in data}
+        if not fields:
+            return
+        sets = ", ".join(f"{k}=?" for k in fields)
+        self.db.execute(
+            f"UPDATE rencana SET {sets}, updated_at=? WHERE id=?",
+            [*fields.values(), self._now(), rid],
+        )
+        self.db.commit()
+
+    def delete_rencana(self, rid: int) -> None:
+        self.db.execute("DELETE FROM rencana WHERE id=?", (rid,))
         self.db.commit()
 
     def close(self) -> None:

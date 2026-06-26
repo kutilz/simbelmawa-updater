@@ -8,3 +8,4 @@ python-dotenv==1.0.1
 truststore==0.10.1
 itsdangerous==2.2.0
 cryptography==44.0.0
+pymupdf>=1.24.0,<1.26.0   # render halaman PDF nota -> PNG (wheel murni, tanpa poppler); fitur opsional, app tetap jalan tanpa ini

@@ -1,0 +1,103 @@
+<div id="keg-timeline">
+  <div class="tl-bar">
+    <div class="tl-range">🗓️ {{ timeline.range_label }}</div>
+    <div class="tl-actions">
+      <button class="btn ghost sm" type="button"
+        onclick="this.closest('#keg-timeline').querySelector('.tl-addform').toggleAttribute('hidden')">
+        + Blok rencana</button>
+      <form hx-post="/kegiatan/{{ id_usulan }}/rencana/ai" hx-target="#keg-timeline" hx-swap="outerHTML">
+        <button class="btn ai sm" title="Susun draf jadwal kasar otomatis">
+          {% include "icons/sparkle.svg" %} Buat draf AI</button>
+      </form>
+    </div>
+  </div>
+
+  {# ---- form tambah blok rencana (tersembunyi sampai diklik) ---- #}
+  <form class="tl-addform" hidden
+        hx-post="/kegiatan/{{ id_usulan }}/rencana/new" hx-target="#keg-timeline" hx-swap="outerHTML">
+    <input class="cell" type="text" name="judul" placeholder="Nama tahap / kegiatan…" required style="flex:2;min-width:160px">
+    <input class="cell mono" type="date" name="tgl_mulai" title="Mulai">
+    <input class="cell mono" type="date" name="tgl_selesai" title="Selesai">
+    <select class="cell" name="warna" title="Warna">
+      <option value="indigo">Indigo</option><option value="teal">Teal</option>
+      <option value="amber">Amber</option><option value="rose">Rose</option>
+      <option value="violet">Violet</option><option value="cyan">Cyan</option>
+      <option value="lime">Lime</option><option value="slate">Abu</option>
+    </select>
+    <button class="btn sm primary">Tambah</button>
+  </form>
+
+  {% if timeline.has_any %}
+  <div class="gantt">
+    <div class="gantt-months">
+      {% for m in timeline.months %}<span class="gm" style="left:{{ m.left }}%">{{ m.label }}</span>{% endfor %}
+    </div>
+    <div class="gantt-body">
+      {% for m in timeline.months %}<i class="gline" style="left:{{ m.left }}%"></i>{% endfor %}
+      {% if timeline.today_left is not none %}
+      <i class="tl-today" style="left:{{ timeline.today_left }}%"></i>{% endif %}
+
+      {% if timeline.has_blocks %}
+      <div class="gantt-rows">
+        {% for b in timeline.blocks %}
+        <div class="grow">
+          <button type="button" class="gblock {{ 'promoted' if b.promoted }}"
+                  style="left:{{ b.left }}%;width:{{ b.width }}%;--c:{{ b.color }}"
+                  hx-get="/kegiatan/{{ id_usulan }}/rencana/{{ b.id }}"
+                  hx-target="#drawer-host" hx-swap="innerHTML"
+                  title="{{ b.judul }} · {{ b.range }}{{ ' · sudah dipromosikan' if b.promoted }}">
+            <span class="gb-t">{{ b.judul }}</span>
+            {% if b.sumber == 'ai' %}<span class="gb-tag">AI</span>{% endif %}
+            {% if b.promoted %}<span class="gb-tag ok">✓</span>{% endif %}
+          </button>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="gantt-note">Belum ada blok rencana — tambah manual atau “Buat draf AI”.</div>
+      {% endif %}
+
+      <div class="lane">
+        <div class="lane-lab">Kegiatan</div>
+        <div class="track">
+          {% for k in timeline.keg_markers %}
+          <span class="mark {{ 'synced' if k.synced }}{{ ' ai' if k.ai }}"
+                style="left:{{ k.left }}%" title="{{ k.date }} · {{ k.label }}"></span>
+          {% endfor %}
+          {% if not timeline.keg_markers %}<span class="lane-empty">belum ada entri</span>{% endif %}
+        </div>
+      </div>
+      <div class="lane">
+        <div class="lane-lab">Keuangan</div>
+        <div class="track">
+          {% for k in timeline.keu_markers %}
+          <span class="mark money" style="left:{{ k.left }}%"
+                title="{{ k.date }} · {{ k.label }} ({{ k.total }})">💰</span>
+          {% endfor %}
+          {% if not timeline.keu_markers %}<span class="lane-empty">belum ada pengeluaran</span>{% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="tl-legend">
+    <span><i class="lg dot"></i> kegiatan</span>
+    <span><i class="lg dot ok"></i> tersinkron</span>
+    <span><i class="lg dot ai"></i> draf AI</span>
+    <span>💰 pengeluaran (dari Keuangan)</span>
+    <span class="muted">· klik blok untuk sunting / promosikan ke logbook</span>
+  </div>
+
+  {% else %}
+  <div class="tl-blank">
+    <div class="tl-blank-ic">🗓️</div>
+    <div style="font-weight:700">Timeline masih kosong</div>
+    <p class="muted" style="font-size:12.5px;max-width:380px;margin:6px auto 14px">
+      Buat “draf kasar” jadwal dengan AI lalu geser tanggalnya, atau tambah blok sendiri.
+      Blok rencana di sini tidak disinkron ke Simbelmawa.</p>
+    <form hx-post="/kegiatan/{{ id_usulan }}/rencana/ai" hx-target="#keg-timeline" hx-swap="outerHTML">
+      <button class="btn ai">{% include "icons/sparkle.svg" %} Buat draf AI</button>
+    </form>
+  </div>
+  {% endif %}
+</div>

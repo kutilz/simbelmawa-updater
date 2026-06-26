@@ -30,11 +30,6 @@
               hx-post="/kegiatan/{{ id_usulan }}/row/{{ r.id }}/ai" hx-target="#keg-table" hx-swap="outerHTML">
               {% include "icons/sparkle.svg" %} AI</button>
             {% endif %}
-            {% if r.ai_draft %}
-            <button class="iconbtn ok" title="Terima draft AI"
-              hx-post="/kegiatan/{{ id_usulan }}/row/{{ r.id }}/accept" hx-target="#keg-table" hx-swap="outerHTML">
-              {% include "icons/check.svg" %}</button>
-            {% endif %}
             <button class="iconbtn del" title="Hapus baris"
               hx-post="/kegiatan/{{ id_usulan }}/row/{{ r.id }}/delete" hx-target="#keg-table" hx-swap="outerHTML"
               hx-confirm="Hapus baris ini?">{% include "icons/x.svg" %}</button>

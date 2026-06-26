@@ -1,0 +1,66 @@
+<div class="scrim" onclick="document.getElementById('drawer-host').innerHTML=''"></div>
+<aside class="drawer">
+  <div class="dhead">
+    <div style="display:flex;align-items:center;gap:9px">
+      <div class="ai-ic" style="background:#eef2ff">🗓️</div>
+      <div>
+        <div style="font-size:14px;font-weight:700">Sunting blok rencana</div>
+        <div class="muted" style="font-size:11px">
+          {{ 'dari AI' if r.sumber == 'ai' else 'dibuat manual' }} · tak disinkron ke Simbelmawa</div>
+      </div>
+    </div>
+    <button class="iconbtn" onclick="document.getElementById('drawer-host').innerHTML=''">{% include "icons/x.svg" %}</button>
+  </div>
+
+  <div class="dbody">
+    <form class="nota-form"
+          hx-post="/kegiatan/{{ id_usulan }}/rencana/{{ r.id }}/edit"
+          hx-target="#keg-timeline" hx-swap="outerHTML"
+          hx-on::after-request="document.getElementById('drawer-host').innerHTML=''">
+      <label class="nf">
+        <span>Judul kegiatan / tahap</span>
+        <input type="text" name="judul" value="{{ r.judul }}" required>
+      </label>
+      <div class="nf-grid">
+        <label class="nf"><span>Mulai</span>
+          <input type="date" name="tgl_mulai" value="{{ r.tgl_mulai }}"></label>
+        <label class="nf"><span>Selesai</span>
+          <input type="date" name="tgl_selesai" value="{{ r.tgl_selesai }}"></label>
+      </div>
+      <label class="nf">
+        <span>Warna</span>
+        <select name="warna" class="cell">
+          {% for key, hex in warna_list %}
+          <option value="{{ key }}" {{ 'selected' if r.warna == key }}>{{ key|capitalize }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="nf">
+        <span>Catatan (opsional)</span>
+        <input type="text" name="catatan" value="{{ r.catatan or '' }}" placeholder="ringkasan kasar…">
+      </label>
+      <button class="btn ai" style="width:100%;justify-content:center;margin-top:4px">Simpan blok →</button>
+    </form>
+
+    <div class="tl-drawer-acts">
+      {% if not r.promoted %}
+      <form hx-post="/kegiatan/{{ id_usulan }}/rencana/{{ r.id }}/promote"
+            hx-target="#keg-timeline" hx-swap="outerHTML"
+            hx-on::after-request="document.getElementById('drawer-host').innerHTML=''">
+        <button class="btn ghost" style="width:100%;justify-content:center">
+          ⬆️ Promosikan jadi entri logbook resmi</button>
+      </form>
+      <p class="muted" style="font-size:11px;margin:6px 0 0">
+        Membuat baris di tabel Kegiatan (yang bisa disinkron). Isi % capaian & menit di sana.</p>
+      {% else %}
+      <p class="muted" style="font-size:11.5px;margin:0">✓ Sudah dipromosikan ke logbook.</p>
+      {% endif %}
+      <form hx-post="/kegiatan/{{ id_usulan }}/rencana/{{ r.id }}/delete"
+            hx-target="#keg-timeline" hx-swap="outerHTML"
+            hx-on::after-request="document.getElementById('drawer-host').innerHTML=''"
+            hx-confirm="Hapus blok rencana ini?" style="margin-top:10px">
+        <button class="btn ghost del" style="width:100%;justify-content:center">🗑️ Hapus blok</button>
+      </form>
+    </div>
+  </div>
+</aside>

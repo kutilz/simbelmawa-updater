@@ -33,7 +33,7 @@ import json
 import mimetypes
 import os
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -206,10 +206,14 @@ def read_nota(berkas_path: str | None, note: str = "") -> dict[str, Any]:
 
 
 # --------------------------------------------------------------- kegiatan draft
-def autofill_kegiatan(note: str = "", filename: str = "") -> dict[str, Any]:
+def autofill_kegiatan(note: str = "", filename: str = "",
+                      context: str = "") -> dict[str, Any]:
     """
     Susun draft kegiatan. AI HANYA menulis deskripsi (nilai tambah nyatanya);
     persen capaian & menit TIDAK dikarang — dibiarkan kosong untuk diisi manual.
+
+    `context` = ringkasan proyek + kegiatan sebelumnya, supaya kalimat draft
+    nyambung secara LINEAR dengan alur kegiatan tim (bukan kalimat lepas).
 
     Kembalikan {kegiatan, capaian, menit, tgl, live, needs_review, warnings, fields}.
     """
@@ -218,7 +222,9 @@ def autofill_kegiatan(note: str = "", filename: str = "") -> dict[str, Any]:
         "kalimat kegiatan yang jelas & formal untuk logbook harian. JANGAN mengarang "
         "angka persen capaian atau durasi menit — itu hanya diketahui anggota. "
         "Jika tanggal tidak jelas, kembalikan null. "
-        f"Catatan: \"{note or '-'}\". Berkas: \"{filename or '-'}\"."
+        + (f"Konteks proyek & kegiatan sebelumnya (agar kalimat nyambung "
+           f"linear):\n{context}\n" if context else "")
+        + f"Catatan: \"{note or '-'}\". Berkas: \"{filename or '-'}\"."
     )
     schema = 'Balas HANYA JSON: {"kegiatan": str, "tgl": "YYYY-MM-DD"|null}.'
     data = _gemini(prompt, None, schema)
@@ -254,7 +260,94 @@ def autofill_kegiatan(note: str = "", filename: str = "") -> dict[str, Any]:
     }
 
 
+# --------------------------------------------------------------- rencana / plan
+# Fase generik proyek PKM — dipakai jalur heuristik (tanpa kunci AI) untuk
+# menyusun "draf kasar" timeline yang linear & berurutan.
+_PKM_PHASES = [
+    ("Studi literatur & persiapan", 14),
+    ("Perancangan / desain solusi", 14),
+    ("Pengadaan alat & bahan", 10),
+    ("Pengembangan / implementasi", 21),
+    ("Pengujian & pengambilan data", 14),
+    ("Evaluasi & perbaikan", 10),
+    ("Penyusunan laporan & luaran", 14),
+]
+_PLAN_COLORS = ["indigo", "teal", "amber", "rose", "violet", "cyan", "lime"]
+
+
+def plan_kegiatan(judul: str = "", skema: str = "", tahun: str = "",
+                  existing: list[str] | None = None,
+                  mulai: str = "") -> dict[str, Any]:
+    """
+    Susun "draf kasar" rencana kegiatan sebagai blok jadwal LINEAR (berurutan,
+    tak tumpang tindih). Ini perencanaan — TIDAK pernah disinkron ke Simbelmawa.
+
+    Kembalikan {blocks: [{judul, tgl_mulai, tgl_selesai, catatan, warna}], live}.
+    """
+    start = _parse_date(mulai) or date.today()
+    existing = existing or []
+    prompt = (
+        "Kamu perencana proyek PKM. Susun rencana kegiatan KASAR sebagai blok "
+        "jadwal yang BERURUTAN & LINEAR (tahap berikutnya mulai setelah tahap "
+        "sebelumnya, boleh sedikit beririsan). 5–7 blok. Mulai dari "
+        f"{start.isoformat()}. "
+        f"Proyek: \"{judul or '-'}\" (skema {skema or '-'}, tahun {tahun or '-'}). "
+        + (f"Sudah ada rencana: {', '.join(existing)}. Jangan duplikat.\n"
+           if existing else "")
+        + "Tiap blok punya judul kegiatan ringkas + rentang tanggal masuk akal."
+    )
+    schema = (
+        'Balas HANYA JSON: {"blocks": [{"judul": str, "tgl_mulai": "YYYY-MM-DD", '
+        '"tgl_selesai": "YYYY-MM-DD", "catatan": str}]}.'
+    )
+    data = _gemini(prompt, None, schema)
+    live = data is not None
+    raw = (data or {}).get("blocks") if isinstance(data, dict) else None
+    blocks: list[dict[str, Any]] = []
+
+    if live and isinstance(raw, list):
+        for i, b in enumerate(raw):
+            if not isinstance(b, dict):
+                continue
+            m = _parse_date(str(b.get("tgl_mulai") or ""))
+            s = _parse_date(str(b.get("tgl_selesai") or ""))
+            judul_b = str(b.get("judul") or "").strip()
+            if not (judul_b and m):
+                continue
+            if not s or s < m:
+                s = m + timedelta(days=7)
+            blocks.append({
+                "judul": judul_b[:120], "tgl_mulai": m.isoformat(),
+                "tgl_selesai": s.isoformat(), "catatan": str(b.get("catatan") or "").strip(),
+                "warna": _PLAN_COLORS[i % len(_PLAN_COLORS)],
+            })
+
+    if not blocks:                       # fallback heuristik: fase generik berurutan
+        live = False
+        cur = start
+        for i, (judul_b, dur) in enumerate(_PKM_PHASES):
+            end = cur + timedelta(days=dur - 1)
+            blocks.append({
+                "judul": judul_b, "tgl_mulai": cur.isoformat(),
+                "tgl_selesai": end.isoformat(),
+                "catatan": "Draf kasar otomatis — sesuaikan tanggalnya.",
+                "warna": _PLAN_COLORS[i % len(_PLAN_COLORS)],
+            })
+            cur = end + timedelta(days=1)
+
+    return {"blocks": blocks, "live": live}
+
+
 # --------------------------------------------------------------- grounding utils
+def _parse_date(val: str) -> date | None:
+    if not val:
+        return None
+    try:
+        return datetime.fromisoformat(str(val)[:10]).date()
+    except (ValueError, TypeError):
+        return None
+
+
 def _check_date(val: str) -> tuple[str, str, str]:
     """Validasi tanggal. Kembalikan (nilai_bersih, status, hint)."""
     if not val:

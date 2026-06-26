@@ -34,11 +34,6 @@
             hx-get="/keuangan/{{ id_usulan }}/row/{{ r.id }}/nota" hx-target="#drawer-host" hx-swap="innerHTML">
             {% include "icons/sparkle.svg" %} Nota</button>
           {% endif %}
-          {% if r.ai_draft %}
-          <button class="iconbtn ok" title="Terima draft AI"
-            hx-post="/keuangan/{{ id_usulan }}/row/{{ r.id }}/accept" hx-target="#keu-table" hx-swap="outerHTML">
-            {% include "icons/check.svg" %}</button>
-          {% endif %}
           <button class="iconbtn del" title="Hapus baris"
             hx-post="/keuangan/{{ id_usulan }}/row/{{ r.id }}/delete" hx-target="#keu-table" hx-swap="outerHTML"
             hx-confirm="Hapus baris ini?">{% include "icons/x.svg" %}</button>
