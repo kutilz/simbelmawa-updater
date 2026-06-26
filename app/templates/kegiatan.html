@@ -56,10 +56,10 @@
 <div id="drawer-host"></div>
 <script>
 (function(){
-  var page = document.currentScript.closest('.page');
-  page.querySelectorAll('.tab').forEach(function(t){
+  document.querySelectorAll('.tabs .tab').forEach(function(t){
     t.addEventListener('click', function(){
-      page.querySelectorAll('.tab').forEach(function(x){ x.classList.remove('on'); });
+      var page = t.closest('.page');
+      page.querySelectorAll('.tabs .tab').forEach(function(x){ x.classList.remove('on'); });
       t.classList.add('on');
       page.querySelectorAll('.tabpane').forEach(function(p){
         p.hidden = (p.dataset.pane !== t.dataset.pane);

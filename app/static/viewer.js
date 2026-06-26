@@ -72,9 +72,27 @@
     (root || document).querySelectorAll(".zoompan").forEach(setup);
   }
 
+  // pemilih warna blok rencana: klik bulatan warna -> set input tersembunyi
+  function initWarna(root) {
+    (root || document).querySelectorAll(".warna-pick").forEach(function (box) {
+      if (box.dataset.wp) return;
+      box.dataset.wp = "1";
+      var input = box.querySelector('input[name="warna"]');
+      box.querySelectorAll(".sw").forEach(function (b) {
+        b.addEventListener("click", function () {
+          box.querySelectorAll(".sw").forEach(function (x) { x.classList.remove("on"); });
+          b.classList.add("on");
+          if (input) input.value = b.dataset.w;
+        });
+      });
+    });
+  }
+
+  function initAll(root) { initZoomPan(root); initWarna(root); }
+
   window.initZoomPan = initZoomPan;
-  document.addEventListener("DOMContentLoaded", function () { initZoomPan(); });
-  // drawer nota disuntik lewat HTMX -> pasang ulang setelah konten masuk
-  document.addEventListener("htmx:afterSwap", function (e) { initZoomPan(e.target); });
-  document.addEventListener("htmx:afterOnLoad", function () { initZoomPan(); });
+  document.addEventListener("DOMContentLoaded", function () { initAll(); });
+  // drawer / fragmen disuntik lewat HTMX -> pasang ulang setelah konten masuk
+  document.addEventListener("htmx:afterSwap", function (e) { initAll(e.target); });
+  document.addEventListener("htmx:afterOnLoad", function () { initAll(); });
 })();

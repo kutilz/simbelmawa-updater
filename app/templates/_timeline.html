@@ -18,12 +18,17 @@
     <input class="cell" type="text" name="judul" placeholder="Nama tahap / kegiatan…" required style="flex:2;min-width:160px">
     <input class="cell mono" type="date" name="tgl_mulai" title="Mulai">
     <input class="cell mono" type="date" name="tgl_selesai" title="Selesai">
-    <select class="cell" name="warna" title="Warna">
-      <option value="indigo">Indigo</option><option value="teal">Teal</option>
-      <option value="amber">Amber</option><option value="rose">Rose</option>
-      <option value="violet">Violet</option><option value="cyan">Cyan</option>
-      <option value="lime">Lime</option><option value="slate">Abu</option>
-    </select>
+    <div class="warna-pick" title="Warna blok">
+      <input type="hidden" name="warna" value="indigo">
+      <button type="button" class="sw on" data-w="indigo" style="--c:#4f46e5" title="Indigo"></button>
+      <button type="button" class="sw" data-w="teal" style="--c:#0d9488" title="Teal"></button>
+      <button type="button" class="sw" data-w="amber" style="--c:#d97706" title="Amber"></button>
+      <button type="button" class="sw" data-w="rose" style="--c:#e11d48" title="Rose"></button>
+      <button type="button" class="sw" data-w="violet" style="--c:#7c3aed" title="Violet"></button>
+      <button type="button" class="sw" data-w="cyan" style="--c:#0891b2" title="Cyan"></button>
+      <button type="button" class="sw" data-w="lime" style="--c:#65a30d" title="Lime"></button>
+      <button type="button" class="sw" data-w="slate" style="--c:#475569" title="Abu"></button>
+    </div>
     <button class="btn sm primary">Tambah</button>
   </form>
 

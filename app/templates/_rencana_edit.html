@@ -29,11 +29,13 @@
       </div>
       <label class="nf">
         <span>Warna</span>
-        <select name="warna" class="cell">
+        <div class="warna-pick">
+          <input type="hidden" name="warna" value="{{ r.warna }}">
           {% for key, hex in warna_list %}
-          <option value="{{ key }}" {{ 'selected' if r.warna == key }}>{{ key|capitalize }}</option>
+          <button type="button" class="sw {{ 'on' if r.warna == key }}" data-w="{{ key }}"
+                  style="--c:{{ hex }}" title="{{ key|capitalize }}"></button>
           {% endfor %}
-        </select>
+        </div>
       </label>
       <label class="nf">
         <span>Catatan (opsional)</span>
