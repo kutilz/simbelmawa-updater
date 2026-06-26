@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -50,6 +51,10 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 
 SECRET_KEY = load_secret_key(DATA_DIR, os.getenv("SECRET_KEY"))
 PUBLIC_PATHS = ("/login", "/static", "/healthz")
+
+# Batas unggah berkas (sesuai klaim UI "maks 10 MB") + jenis yang diizinkan.
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
+ALLOWED_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".docx"}
 
 DEMO_PROJECT = {
     "id_usulan": "DEMO",
@@ -162,6 +167,19 @@ def _roster_rows(request: Request) -> list[dict]:
             "is_me": False, "active": False, "source": "manual", "ketua": False,
         })
     return rows
+
+
+def _is_maintainer(request: Request) -> bool:
+    """Peran maintainer diambil dari akun Simbelmawa (ketua = maintainer otomatis)."""
+    return bool(_me(request).get("maintainer"))
+
+
+def _block_non_maintainer(request: Request, back: str) -> RedirectResponse | None:
+    """Gerbang aksi khusus maintainer (tarik arsip, sinkron, tarik server)."""
+    if not _is_maintainer(request):
+        _set_flash(request, "Hanya maintainer (ketua tim) yang bisa melakukan ini.")
+        return RedirectResponse(back, status_code=303)
+    return None
 
 
 def _set_flash(request: Request, msg: str) -> None:
@@ -376,11 +394,21 @@ async def drop_submit(
     if not files:
         _set_flash(request, "Pilih file dulu ya")
         return RedirectResponse("/drop", status_code=303)
-    for i, f in enumerate(files):
-        path, fname = _save_upload(f)
+    saved, rejected = 0, []
+    for f in files:
+        path, fname, err = _save_upload(f)
+        if err:
+            rejected.append(f"{fname} ({err})")
+            continue
         store.add_arsip(idu, "keg", fname, me["name"],
-                        note=note if i == 0 else "", tgl=tgl, berkas_path=path)
-    _set_flash(request, f"Terkirim ke maintainer · terima kasih {me['name'].split(' ')[0]}!")
+                        note=note if saved == 0 else "", tgl=tgl, berkas_path=path)
+        saved += 1
+    if saved and rejected:
+        _set_flash(request, f"{saved} terkirim · {len(rejected)} ditolak: {', '.join(rejected)}")
+    elif rejected:
+        _set_flash(request, f"Tak ada yang terkirim — {', '.join(rejected)}")
+    else:
+        _set_flash(request, f"Terkirim ke maintainer · terima kasih {me['name'].split(' ')[0]}!")
     return RedirectResponse("/drop", status_code=303)
 
 
@@ -394,13 +422,43 @@ def arsip_delete(request: Request, arsip_id: int):
 
 
 # ------------------------------------------------------------ helpers berkas
-def _save_upload(file: UploadFile | None) -> tuple[str | None, str]:
+def _safe_name(filename: str) -> str:
+    """Buang komponen path & karakter berbahaya; batasi panjang."""
+    base = Path(filename).name                       # buang ../ dan path apa pun
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._") or "berkas"
+    return base[:120]
+
+
+def _save_upload(file: UploadFile | None) -> tuple[str | None, str, str | None]:
+    """Simpan berkas yang valid. Kembalikan (path, nama_tampil, error|None)."""
     if not file or not file.filename:
-        return None, ""
-    # nama unik supaya tak saling timpa
-    dest = UPLOAD_DIR / f"{int(time.time()*1000)}-{file.filename}"
-    dest.write_bytes(file.file.read())
-    return str(dest), file.filename
+        return None, "", None
+    ext = Path(file.filename).suffix.lower()
+    if ext not in ALLOWED_EXTS:
+        return None, file.filename, f"Tipe {ext or '?'} tak didukung"
+    raw = file.file.read(MAX_UPLOAD_BYTES + 1)        # baca paling banyak batas+1
+    if len(raw) > MAX_UPLOAD_BYTES:
+        return None, file.filename, f"Lebih dari {MAX_UPLOAD_BYTES // (1024*1024)} MB"
+    if not raw:
+        return None, file.filename, "Berkas kosong"
+    safe = _safe_name(file.filename)
+    dest = UPLOAD_DIR / f"{int(time.time()*1000)}-{safe}"
+    dest.write_bytes(raw)
+    return str(dest), file.filename, None
+
+
+def _serve_berkas(row: dict | None) -> Response:
+    """Sajikan berkas unggahan dengan aman (hanya dari dalam UPLOAD_DIR)."""
+    if not row or not row.get("berkas_path"):
+        return Response("Tak ada berkas", status_code=404)
+    path = Path(row["berkas_path"]).resolve()
+    try:
+        path.relative_to(UPLOAD_DIR.resolve())
+    except ValueError:
+        return Response("Akses ditolak", status_code=403)
+    if not path.is_file():
+        return Response("Berkas hilang", status_code=404)
+    return FileResponse(path)
 
 
 # ------------------------------------------------------- augmentasi tampilan
@@ -558,13 +616,19 @@ def keg_ai(request: Request, id_usulan: str, row_id: int):
     if row:
         draft = ai.autofill_kegiatan(note=row["kegiatan_yg_dilakukan"],
                                      filename=_basename(row["berkas_path"]))
-        store.mark_ai_draft("kegiatan", row_id, {
+        # AI hanya menulis deskripsi + tanggal. Capaian/menit TAK dikarang:
+        # dikosongkan agar diisi manual, tapi jangan timpa angka yang sudah diisi user.
+        fields = {
             "kegiatan_yg_dilakukan": draft["kegiatan"],
-            "persentase_capaian": draft["capaian"],
-            "menit_pelaksanaan": draft["menit"],
             "tgl_pelaksanaan": draft["tgl"] or row["tgl_pelaksanaan"] or date.today().isoformat(),
-        })
-    return _fragment(request, "kegiatan", id_usulan, "Draft AI dibuat — tandai perlu review")
+        }
+        if (row.get("persentase_capaian") or "0") in ("", "0"):
+            fields["persentase_capaian"] = ""
+        if (row.get("menit_pelaksanaan") or "0") in ("", "0"):
+            fields["menit_pelaksanaan"] = ""
+        store.mark_ai_draft("kegiatan", row_id, fields)
+    return _fragment(request, "kegiatan", id_usulan,
+                     "Draft AI: deskripsi terisi · isi % capaian & menit manual")
 
 
 @app.post("/{jenis}/{id_usulan}/row/{row_id}/accept")
@@ -578,11 +642,22 @@ def row_accept(request: Request, jenis: str, id_usulan: str, row_id: int):
 def nota_open(request: Request, id_usulan: str, row_id: int):
     row = store.get("keuangan", row_id) or {}
     result = ai.read_nota(row.get("berkas_path"), note=row.get("keterangan", ""))
+    bpath = row.get("berkas_path") or ""
+    ext = Path(bpath).suffix.lower()
     return templates.TemplateResponse("_nota.html", {
         "request": request, "id_usulan": id_usulan, "row_id": row_id,
-        "nota": result, "file": _basename(row.get("berkas_path")) or "struk.jpg",
+        "nota": result, "file": _basename(bpath) or "struk",
+        "file_url": f"/keuangan/{id_usulan}/row/{row_id}/file" if bpath else "",
+        "is_image": ext in {".jpg", ".jpeg", ".png", ".webp", ".gif"},
+        "is_pdf": ext == ".pdf",
         "ai_label": ai.provider_label(),
     })
+
+
+@app.get("/keuangan/{id_usulan}/row/{row_id}/file")
+def keu_row_file(request: Request, id_usulan: str, row_id: int):
+    """Sajikan berkas asli nota untuk verifikasi mata (bukan tiruan AI)."""
+    return _serve_berkas(store.get("keuangan", row_id))
 
 
 @app.post("/keuangan/{id_usulan}/row/{row_id}/nota/apply")
@@ -599,6 +674,8 @@ async def nota_apply(request: Request, id_usulan: str, row_id: int):
 # --------------------------------------------- tarik arsip ke tabel (maintainer)
 @app.post("/arsip/{arsip_id}/process")
 def arsip_process(request: Request, arsip_id: int, jenis_dest: str = Form("keg")):
+    if (blocked := _block_non_maintainer(request, _back(request))):
+        return blocked
     a = store.get_arsip(arsip_id)
     if not a:
         return RedirectResponse(_back(request), status_code=303)
@@ -650,6 +727,8 @@ def _remote_view(jenis: str, id_usulan: str):
 
 @app.post("/sync-all")
 def sync_all_both(request: Request):
+    if (blocked := _block_non_maintainer(request, _back(request))):
+        return blocked
     idu = _active_project(request)["id_usulan"]
     c = get_client(request)
     if not c:
@@ -663,6 +742,8 @@ def sync_all_both(request: Request):
 
 @app.post("/{jenis}/{id_usulan}/sync")
 def sync_jenis(request: Request, jenis: str, id_usulan: str):
+    if (blocked := _block_non_maintainer(request, f"/{jenis}/{id_usulan}")):
+        return blocked
     c = get_client(request)
     if c:
         res = Synchronizer(c, store).push(jenis, id_usulan=id_usulan)
@@ -674,6 +755,8 @@ def sync_jenis(request: Request, jenis: str, id_usulan: str):
 
 @app.post("/{jenis}/{id_usulan}/row/{row_id}/sync")
 def sync_one(request: Request, jenis: str, id_usulan: str, row_id: int):
+    if (blocked := _block_non_maintainer(request, f"/{jenis}/{id_usulan}")):
+        return blocked
     c = get_client(request)
     if c:
         Synchronizer(c, store).push_one(jenis, row_id)
@@ -682,6 +765,8 @@ def sync_one(request: Request, jenis: str, id_usulan: str, row_id: int):
 
 @app.post("/{jenis}/{id_usulan}/pull")
 def pull(request: Request, jenis: str, id_usulan: str):
+    if (blocked := _block_non_maintainer(request, f"/{jenis}/{id_usulan}")):
+        return blocked
     c = get_client(request)
     if c:
         try:
@@ -694,6 +779,8 @@ def pull(request: Request, jenis: str, id_usulan: str):
 
 @app.post("/{jenis}/{id_usulan}/remote/{entry_id}/delete")
 def remote_delete(request: Request, jenis: str, id_usulan: str, entry_id: str):
+    if (blocked := _block_non_maintainer(request, f"/{jenis}/{id_usulan}")):
+        return blocked
     c = get_client(request)
     if c:
         s = Synchronizer(c, store)

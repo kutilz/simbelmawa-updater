@@ -101,11 +101,14 @@ class Synchronizer:
     def _send_one(self, jenis: str, row: dict) -> dict:
         files = [row["berkas_path"]] if row.get("berkas_path") else None
         if jenis == "kegiatan":
+            # AI sengaja tak mengisi capaian/menit (tak ada sumbernya). Bila anggota
+            # menerima draft tanpa mengisinya, kirim "0" (non-jawaban jujur) — jangan
+            # biarkan kosong yang bisa ditolak server.
             return self.client.create_kegiatan(
                 row["id_usulan"],
                 kegiatan_yg_dilakukan=row["kegiatan_yg_dilakukan"],
-                persentase_capaian=row["persentase_capaian"],
-                menit_pelaksanaan=row["menit_pelaksanaan"],
+                persentase_capaian=row["persentase_capaian"] or "0",
+                menit_pelaksanaan=row["menit_pelaksanaan"] or "0",
                 tgl_pelaksanaan=row["tgl_pelaksanaan"],
                 files=files,
             )

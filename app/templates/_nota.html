@@ -5,33 +5,49 @@
       <div class="ai-ic">{% include "icons/sparkle.svg" %}</div>
       <div>
         <div style="font-size:14px;font-weight:700">Baca nota dengan AI</div>
-        <div class="muted" style="font-size:11px">{{ ai_label }} · selalu review sebelum simpan</div>
+        <div class="muted" style="font-size:11px">{{ ai_label }} · cocokkan dengan berkas asli</div>
       </div>
     </div>
     <button class="iconbtn" onclick="document.getElementById('drawer-host').innerHTML=''">{% include "icons/x.svg" %}</button>
   </div>
 
   <div class="dbody">
-    <div class="receipt">
-      <div class="paper">
-        <div class="st">{{ nota.store }}</div>
-        <div style="line-height:1.9;color:#444">
-          <div>{{ nota.keterangan }}</div>
-          <div style="display:flex;justify-content:space-between"><span>{{ nota.qty }} {{ nota.satuan }}</span><span>{{ nota.harga }}</span></div>
-          <div style="border-top:1px dashed #bbb;margin-top:6px;padding-top:6px;display:flex;justify-content:space-between;font-weight:700"><span>TOTAL</span><span>{{ nota.total }}</span></div>
-        </div>
-      </div>
-      <div class="muted" style="font-size:11px;margin-top:10px">📎 {{ file }}</div>
+    {# ---- peringatan grounding: muncul kalau ada yang belum terverifikasi ---- #}
+    {% if nota.warnings %}
+    <div class="notawarn">
+      <div class="t">⚠️ Periksa sebelum simpan</div>
+      <ul>{% for w in nota.warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+
+    {# ---- BERKAS ASLI (bukan tiruan AI) untuk verifikasi mata ---- #}
+    <div class="notafile">
+      {% if is_image and file_url %}
+        <a href="{{ file_url }}" target="_blank" rel="noopener" title="Buka ukuran penuh">
+          <img src="{{ file_url }}" alt="{{ file }}"></a>
+      {% elif is_pdf and file_url %}
+        <a class="pdfcard" href="{{ file_url }}" target="_blank" rel="noopener">
+          <span style="font-size:26px">📄</span>
+          <span>Buka PDF nota di tab baru →</span></a>
+      {% else %}
+        <div class="pdfcard"><span style="font-size:22px">📎</span><span>{{ file }}</span></div>
+      {% endif %}
+      <div class="muted" style="font-size:11px;margin-top:8px;text-align:center">📎 {{ file }}</div>
     </div>
 
-    <div style="font-size:11px;font-weight:700;color:var(--text-2);text-transform:uppercase;letter-spacing:.05em;margin-bottom:10px">Hasil ekstraksi</div>
+    <div style="font-size:11px;font-weight:700;color:var(--text-2);text-transform:uppercase;letter-spacing:.05em;margin-bottom:10px">
+      Hasil ekstraksi AI</div>
     {% for f in nota.fields %}
-    <div class="field-ai">
+    <div class="field-ai {{ f.status }}">
       <div style="min-width:0">
         <div class="lab">{{ f.label }}</div>
         <div class="val">{{ f.value }}</div>
+        {% if f.hint and f.status != 'ok' %}<div class="fhint">{{ f.hint }}</div>{% endif %}
       </div>
-      <div class="conf"><small>yakin</small><b>{{ f.conf }}</b></div>
+      <span class="fbadge {{ f.status }}">
+        {% if f.status == 'ok' %}✓ Terverifikasi
+        {% elif f.status == 'missing' %}— Tak terbaca
+        {% else %}Perlu cek{% endif %}</span>
     </div>
     {% endfor %}
 
@@ -47,8 +63,9 @@
       <input type="hidden" name="total" value="{{ nota.total }}">
       <button type="button" class="btn ghost" style="flex:1"
               onclick="document.getElementById('drawer-host').innerHTML=''">Batal</button>
-      <button class="btn ai" style="flex:2;justify-content:center">Terapkan ke baris →</button>
+      <button class="btn ai" style="flex:2;justify-content:center">Terapkan ke baris (draft) →</button>
     </form>
-    <p class="muted" style="font-size:11px;text-align:center;margin:12px 0 0">Baris ditandai <strong style="color:var(--ai)">perlu review</strong> sampai anggota mengonfirmasi.</p>
+    <p class="muted" style="font-size:11px;text-align:center;margin:12px 0 0">
+      Baris ditandai <strong style="color:var(--ai)">perlu review</strong>; angka kosong/“perlu cek” lengkapi di tabel sebelum disinkron.</p>
   </div>
 </aside>

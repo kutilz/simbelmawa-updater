@@ -1,5 +1,5 @@
 """
-Lapisan AI untuk PKM Manager.
+Lapisan AI untuk PKM Manager — dengan grounding deterministik.
 
 Dua kemampuan yang dipakai UI:
   - read_nota()         : ekstrak item/harga/qty dari foto nota/struk keuangan
@@ -8,7 +8,19 @@ Dua kemampuan yang dipakai UI:
 Provider default: Gemini (sesuai desain). Aktif bila GEMINI_API_KEY diset —
 panggilan REST langsung pakai httpx (sudah jadi dependency), tanpa SDK tambahan.
 Tanpa kunci, fungsi tetap mengembalikan hasil heuristik deterministik supaya UI
-sepenuhnya berfungsi untuk demo/offline; hasilnya ditandai keyakinan rendah.
+sepenuhnya berfungsi untuk demo/offline.
+
+PRINSIP KEPERCAYAAN (anti-halusinasi):
+  - Model BOLEH mengembalikan null bila satu field tak terbaca — tidak dipaksa menebak.
+  - Confidence TIDAK pernah dikarang. Tiap field dinilai oleh cek deterministik:
+        ok      -> "Terverifikasi"  (lolos cek: konsisten/valid, dari model live)
+        check   -> "Perlu cek"      (ada tapi tak bisa diverifikasi / tak konsisten)
+        missing -> "Tak terbaca"    (kosong / model mengaku tak bisa baca)
+  - Cek: total == harga × qty, tanggal valid & tak di masa depan, angka benar-benar ada.
+  - Jalur heuristik (tanpa kunci) TAK PERNAH "ok" — paling tinggi "check": itu tebakan,
+    bukan pembacaan.
+  - autofill_kegiatan TIDAK mengarang persen capaian / menit (tak ada sumbernya);
+    field itu dibiarkan kosong agar diisi manual.
 
 CATATAN: hasil AI SELALU ditandai `ai_draft` di store dan WAJIB di-review anggota
 sebelum bisa disinkron ke Simbelmawa — AI tidak pernah menulis langsung ke server.
@@ -21,6 +33,7 @@ import json
 import mimetypes
 import os
 import re
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +41,13 @@ import httpx
 
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
 _ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+# Status grounding per field (dipakai template untuk badge & peringatan).
+OK = "ok"            # terverifikasi cek deterministik
+CHECK = "check"      # ada, tapi belum/ tak terverifikasi — wajib dilihat
+MISSING = "missing"  # tak terbaca / model mengaku tak tahu
+
+_STATUS_LABEL = {OK: "Terverifikasi", CHECK: "Perlu cek", MISSING: "Tak terbaca"}
 
 
 def _key() -> str:
@@ -41,6 +61,10 @@ def is_live() -> bool:
 
 def provider_label() -> str:
     return f"Gemini · {GEMINI_MODEL}" if is_live() else "Heuristik lokal (tanpa kunci AI)"
+
+
+def status_label(status: str) -> str:
+    return _STATUS_LABEL.get(status, "Perlu cek")
 
 
 # --------------------------------------------------------------------- Gemini
@@ -61,7 +85,7 @@ def _gemini(prompt: str, berkas_path: str | None, schema_hint: str) -> dict[str,
         })
     body = {
         "contents": [{"parts": parts}],
-        "generationConfig": {"temperature": 0.2, "response_mime_type": "application/json"},
+        "generationConfig": {"temperature": 0.0, "response_mime_type": "application/json"},
     }
     try:
         r = httpx.post(
@@ -86,98 +110,198 @@ def _strip_fence(text: str) -> str:
 # ----------------------------------------------------------------- nota / struk
 def read_nota(berkas_path: str | None, note: str = "") -> dict[str, Any]:
     """
-    Ekstrak data transaksi dari nota. Kembalikan dict siap pakai UI:
-        {store, keterangan, satuan, harga, qty, total, tgl, live, fields[]}
-    fields = [{label, value, conf}] untuk preview di drawer.
+    Ekstrak data transaksi dari nota dengan grounding deterministik.
+
+    Kembalikan dict siap pakai UI:
+        {store, keterangan, satuan, harga, qty, total, tgl, live,
+         needs_review: bool, warnings: [str], fields: [{label, value, status, hint}]}
     """
     prompt = (
         "Kamu asisten pembukuan PKM. Baca nota/struk belanja ini dan ekstrak satu "
         "baris pengeluaran utama. Catatan dari pengguna: "
-        f"\"{note or '-'}\". Gunakan Rupiah tanpa titik/koma untuk angka."
+        f"\"{note or '-'}\". Gunakan angka Rupiah TANPA titik/koma. "
+        "PENTING: jika sebuah nilai tidak terbaca dengan yakin pada gambar, kembalikan "
+        "null untuk field itu — JANGAN menebak. Lebih baik null daripada salah."
     )
     schema = (
-        'Balas HANYA JSON: {"store": str, "keterangan": str, "satuan": str, '
-        '"harga": int, "qty": int, "total": int, "tgl": "YYYY-MM-DD"}.'
+        'Balas HANYA JSON (boleh null per field): {"store": str|null, '
+        '"keterangan": str|null, "satuan": str|null, "harga": int|null, '
+        '"qty": int|null, "total": int|null, "tgl": "YYYY-MM-DD"|null}.'
     )
     data = _gemini(prompt, berkas_path, schema)
     live = data is not None
     if not data:
         data = _heuristic_nota(berkas_path, note)
-    harga = _to_int(data.get("harga"))
-    qty = _to_int(data.get("qty")) or 1
-    total = _to_int(data.get("total")) or (harga * qty if harga else 0)
+
+    harga = _to_int_opt(data.get("harga"))
+    qty = _to_int_opt(data.get("qty"))
+    total = _to_int_opt(data.get("total"))
+    tgl_raw = (data.get("tgl") or "").strip()
+    tgl, tgl_status, tgl_hint = _check_date(tgl_raw)
+    satuan = (str(data.get("satuan") or "").strip() or "pcs")
+    keterangan = str(data.get("keterangan") or note or "").strip()
+    store_name = str(data.get("store") or "").strip() or "NOTA"
+
+    # ---- grounding aritmetika: total == harga × qty (toleransi pembulatan) ----
+    expected = (harga * qty) if (harga is not None and qty is not None) else None
+    arith_consistent = (
+        expected is not None and total is not None
+        and abs(expected - total) <= max(1, round(0.01 * max(total, 1)))
+    )
+
+    warnings: list[str] = []
+
+    def num_status(val: int | None, in_arith: bool) -> str:
+        if val is None:
+            return MISSING
+        if live and in_arith and arith_consistent:
+            return OK            # konsisten & dibaca model -> terverifikasi
+        return CHECK             # ada tapi belum terverifikasi (atau jalur heuristik)
+
+    harga_status = num_status(harga, in_arith=True)
+    qty_status = num_status(qty, in_arith=True)
+    total_status = num_status(total, in_arith=True)
+
+    if expected is not None and total is not None and not arith_consistent:
+        warnings.append(
+            f"Harga × qty = {_rp(expected)}, tapi total tertulis {_rp(total)} — angka tak cocok."
+        )
+        harga_status = total_status = qty_status = CHECK
+    if total is None and (harga is not None or qty is not None):
+        warnings.append("Total tak terbaca dari nota — isi/cek manual.")
+    if harga is None and total is None:
+        warnings.append("Nominal tak terbaca — periksa berkas atau isi manual.")
+    if not live:
+        warnings.append("Tanpa kunci AI: nilai di bawah adalah tebakan kasar, wajib dicek.")
+    if tgl_status != OK and tgl_hint:
+        warnings.append(tgl_hint)
+
+    # keterangan selalu interpretif -> minimal "perlu cek" (atau missing bila kosong)
+    ket_status = CHECK if keterangan else MISSING
+
     out = {
-        "store": str(data.get("store") or "NOTA"),
-        "keterangan": str(data.get("keterangan") or note or "Pembelian"),
-        "satuan": str(data.get("satuan") or "pcs"),
-        "harga": str(harga or ""),
-        "qty": str(qty or ""),
-        "total": str(total or ""),
-        "tgl": str(data.get("tgl") or ""),
+        "store": store_name,
+        "keterangan": keterangan,
+        "satuan": satuan,
+        "harga": str(harga) if harga is not None else "",
+        "qty": str(qty) if qty is not None else "",
+        "total": str(total) if total is not None else "",
+        "tgl": tgl,
         "live": live,
+        "warnings": warnings,
     }
-    conf = (lambda hi, lo: hi if live else lo)
     out["fields"] = [
-        {"label": "Keterangan", "value": out["keterangan"], "conf": conf("95%", "60%")},
-        {"label": "Tanggal", "value": out["tgl"] or "—", "conf": conf("92%", "40%")},
-        {"label": "Harga satuan", "value": _rp(harga), "conf": conf("97%", "55%")},
-        {"label": "Qty / Satuan", "value": f"{qty} {out['satuan']}", "conf": conf("89%", "50%")},
+        {"label": "Keterangan", "value": keterangan or "—", "status": ket_status,
+         "hint": "Periksa ejaan & maksud terhadap berkas."},
+        {"label": "Tanggal", "value": tgl or "—", "status": tgl_status, "hint": tgl_hint},
+        {"label": "Harga satuan", "value": _rp(harga), "status": harga_status,
+         "hint": "" if harga_status == OK else "Cocokkan dengan angka di nota."},
+        {"label": "Qty / Satuan", "value": f"{qty if qty is not None else '—'} {satuan}",
+         "status": qty_status, "hint": ""},
+        {"label": "Total", "value": _rp(total), "status": total_status,
+         "hint": "" if total_status == OK else "Pastikan = harga × qty."},
     ]
+    out["needs_review"] = any(f["status"] != OK for f in out["fields"])
     return out
 
 
 # --------------------------------------------------------------- kegiatan draft
 def autofill_kegiatan(note: str = "", filename: str = "") -> dict[str, Any]:
-    """Susun draft baris kegiatan. Kembalikan {kegiatan, capaian, menit, tgl, live}."""
+    """
+    Susun draft kegiatan. AI HANYA menulis deskripsi (nilai tambah nyatanya);
+    persen capaian & menit TIDAK dikarang — dibiarkan kosong untuk diisi manual.
+
+    Kembalikan {kegiatan, capaian, menit, tgl, live, needs_review, warnings, fields}.
+    """
     prompt = (
-        "Kamu asisten logbook PKM. Dari catatan singkat dan nama berkas, tulis satu "
-        "kalimat kegiatan yang jelas dan formal untuk logbook harian, lalu perkirakan "
-        f"persen capaian (0-100) dan durasi menit. Catatan: \"{note or '-'}\". "
-        f"Berkas: \"{filename or '-'}\"."
+        "Kamu asisten logbook PKM. Dari catatan singkat dan nama berkas, tulis SATU "
+        "kalimat kegiatan yang jelas & formal untuk logbook harian. JANGAN mengarang "
+        "angka persen capaian atau durasi menit — itu hanya diketahui anggota. "
+        "Jika tanggal tidak jelas, kembalikan null. "
+        f"Catatan: \"{note or '-'}\". Berkas: \"{filename or '-'}\"."
     )
-    schema = ('Balas HANYA JSON: {"kegiatan": str, "capaian": int, '
-              '"menit": int, "tgl": "YYYY-MM-DD"}.')
+    schema = 'Balas HANYA JSON: {"kegiatan": str, "tgl": "YYYY-MM-DD"|null}.'
     data = _gemini(prompt, None, schema)
     live = data is not None
     if not data:
         data = _heuristic_kegiatan(note, filename)
+
+    kegiatan = str(data.get("kegiatan") or note or "").strip()
+    tgl_raw = (data.get("tgl") or "").strip()
+    tgl, tgl_status, tgl_hint = _check_date(tgl_raw)
+
+    warnings: list[str] = ["Persen capaian & menit tidak diisi AI — isi manual sesuai fakta."]
+    if not live:
+        warnings.insert(0, "Tanpa kunci AI: deskripsi disusun heuristik, periksa kalimatnya.")
+
     return {
-        "kegiatan": str(data.get("kegiatan") or note or "Kegiatan pengembangan proyek"),
-        "capaian": str(_to_int(data.get("capaian")) or 50),
-        "menit": str(_to_int(data.get("menit")) or 120),
-        "tgl": str(data.get("tgl") or ""),
+        "kegiatan": kegiatan or "Kegiatan pengembangan proyek",
+        # sengaja kosong: AI tak punya dasar untuk angka ini
+        "capaian": "",
+        "menit": "",
+        "tgl": tgl,
         "live": live,
+        "needs_review": True,
+        "warnings": warnings,
+        "fields": [
+            {"label": "Kegiatan", "value": kegiatan or "—",
+             "status": CHECK if kegiatan else MISSING,
+             "hint": "Periksa kalimatnya sebelum simpan."},
+            {"label": "Tanggal", "value": tgl or "—", "status": tgl_status, "hint": tgl_hint},
+            {"label": "% Capaian", "value": "—", "status": MISSING, "hint": "Isi manual."},
+            {"label": "Menit", "value": "—", "status": MISSING, "hint": "Isi manual."},
+        ],
     }
+
+
+# --------------------------------------------------------------- grounding utils
+def _check_date(val: str) -> tuple[str, str, str]:
+    """Validasi tanggal. Kembalikan (nilai_bersih, status, hint)."""
+    if not val:
+        return "", MISSING, ""
+    try:
+        d = datetime.fromisoformat(val[:10]).date()
+    except (ValueError, TypeError):
+        return "", MISSING, f"Tanggal '{val}' tak terbaca — isi manual."
+    today = date.today()
+    if d > today:
+        return d.isoformat(), CHECK, f"Tanggal {d.isoformat()} di masa depan — periksa."
+    if (today - d).days > 365 * 3:
+        return d.isoformat(), CHECK, f"Tanggal {d.isoformat()} terlalu lampau — periksa."
+    return d.isoformat(), OK, ""
 
 
 # --------------------------------------------------------------- heuristik (fallback)
 def _heuristic_nota(berkas_path: str | None, note: str) -> dict[str, Any]:
-    """Tebakan sederhana saat tak ada kunci AI — biar UI tetap jalan."""
-    ket = (note or "Pembelian komponen").strip().capitalize()
-    harga = 50000
+    """Tebakan minimal saat tak ada kunci AI. Sengaja TIDAK mengarang nominal."""
+    ket = (note or "").strip().capitalize() or None
+    harga = None
     m = re.search(r"(\d[\d.\s]{2,})", note or "")
     if m:
-        harga = _to_int(m.group(1)) or harga
-    return {"store": "NOTA (perkiraan)", "keterangan": ket, "satuan": "pcs",
-            "harga": harga, "qty": 1, "total": harga, "tgl": ""}
+        harga = _to_int_opt(m.group(1))
+    return {"store": None, "keterangan": ket, "satuan": "pcs",
+            "harga": harga, "qty": None, "total": None, "tgl": None}
 
 
 def _heuristic_kegiatan(note: str, filename: str) -> dict[str, Any]:
-    base = (note or Path(filename or "kegiatan").stem.replace("-", " ").replace("_", " ")).strip()
+    base = (note or Path(filename or "").stem.replace("-", " ").replace("_", " ")).strip()
     kalimat = base[:1].upper() + base[1:] if base else "Kegiatan pengembangan proyek"
-    return {"kegiatan": kalimat, "capaian": 50, "menit": 120, "tgl": ""}
+    return {"kegiatan": kalimat, "tgl": None}
 
 
 # --------------------------------------------------------------------- utils
-def _to_int(v: Any) -> int:
+def _to_int_opt(v: Any) -> int | None:
+    """Int atau None — None bila tak ada/tak ada digit (biar 'tak terbaca' jujur)."""
     if v is None:
-        return 0
+        return None
+    if isinstance(v, bool):
+        return None
     if isinstance(v, (int, float)):
         return int(v)
     digits = re.sub(r"[^\d]", "", str(v))
-    return int(digits) if digits else 0
+    return int(digits) if digits else None
 
 
 def _rp(n: Any) -> str:
-    v = _to_int(n)
+    v = _to_int_opt(n)
     return f"Rp {v:,}".replace(",", ".") if v else "—"
