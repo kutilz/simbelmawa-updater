@@ -44,10 +44,19 @@
   <div class="tablewrap">
     {% for a in my_arsip %}
     <div style="display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--border)">
-      <div class="thumb" style="width:34px;height:34px;font-size:15px">{{ a.icon }}</div>
+      {% if a.previewable %}
+      <button type="button" class="arsip-thumb" title="Pratinjau & zoom"
+        hx-get="/arsip/{{ a.id }}/preview?actions=0" hx-target="#drawer-host" hx-swap="innerHTML">
+        <img src="/arsip/{{ a.id }}/file?page=0" alt="" loading="lazy">
+      </button>
+      {% else %}
+      <div class="thumb" style="width:46px;height:46px;font-size:15px">{{ a.icon }}</div>
+      {% endif %}
       <div style="flex:1;min-width:0">
         <div style="font-size:13px;font-weight:600">{{ a.filename }}</div>
-        <div class="muted" style="font-size:11px">{{ a.jenis_label }} · {{ a.date }}</div>
+        <div class="muted" style="font-size:11px">{{ a.jenis_label }} · {{ a.date }}
+          {% if a.previewable %}· <button type="button" class="linklike"
+            hx-get="/arsip/{{ a.id }}/preview?actions=0" hx-target="#drawer-host" hx-swap="innerHTML">🔍 lihat & zoom</button>{% endif %}</div>
       </div>
       <span class="chip {{ 'chip-synced' if a.processed else 'chip-pending' }}">
         {{ 'Sudah di logbook' if a.processed else 'Menunggu diproses' }}</span>
@@ -63,6 +72,7 @@
     {% endfor %}
   </div>
 </div>
+<div id="drawer-host"></div>
 {% endblock %}
 {% block scripts %}
 <script>

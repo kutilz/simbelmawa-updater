@@ -17,14 +17,31 @@
           {% if r.editable %}hx-post="/keuangan/{{ id_usulan }}/row/{{ r.id }}/edit"
           hx-trigger="change" hx-target="#keu-table" hx-swap="outerHTML" hx-include="closest tr"{% endif %}>
         <td><input class="cell mono" type="date" name="tgl_transaksi" value="{{ r.tgl_transaksi }}" {{ 'disabled' if not r.editable }}></td>
-        <td><input class="cell {{ 'ai' if r.ai_draft }}" type="text" name="keterangan" value="{{ r.keterangan }}" {{ 'disabled' if not r.editable }}></td>
+        <td><textarea class="cell autogrow {{ 'ai' if r.ai_draft }}" rows="1" name="keterangan" {{ 'disabled' if not r.editable }} placeholder="Keterangan…">{{ r.keterangan }}</textarea></td>
         <td><input class="cell" type="text" name="satuan" value="{{ r.satuan }}" placeholder="pcs" {{ 'disabled' if not r.editable }}></td>
         <td><input class="cell mono r" type="text" inputmode="numeric" name="harga_satuan" value="{{ r.harga_satuan }}" {{ 'disabled' if not r.editable }}></td>
         <td><input class="cell mono r" type="text" inputmode="numeric" name="qty" value="{{ r.qty }}" {{ 'disabled' if not r.editable }}></td>
         <td class="r pad mono" style="font-weight:600">{{ r.total_disp or '—' }}</td>
         <td class="pad">
-          <div style="display:flex;align-items:center;gap:6px">
-            {% if r.berkas_name %}<span class="filetag" style="max-width:84px">🧾 {{ r.berkas_name }}</span>{% endif %}
+          <div class="files">
+            {% for b in r.berkas_list %}
+            <span class="filetag" style="max-width:150px">
+              <button type="button" class="filelink" title="Pratinjau & zoom"
+                hx-get="/keuangan/{{ id_usulan }}/row/{{ r.id }}/file/{{ b.id }}/preview"
+                hx-target="#drawer-host" hx-swap="innerHTML">🧾 {{ b.filename }}</button>
+              {% if r.editable %}<button type="button" class="fx" title="Hapus file"
+                hx-post="/keuangan/{{ id_usulan }}/row/{{ r.id }}/file/{{ b.id }}/delete"
+                hx-target="#keu-table" hx-swap="outerHTML" hx-confirm="Hapus file ini dari baris?">×</button>{% endif %}
+            </span>
+            {% endfor %}
+            {% if r.editable and r.can_add_file %}
+            <label class="addfile" title="Tambah file (maks {{ max_files }})">＋ file
+              <input type="file" name="berkas" multiple hidden accept="application/pdf,image/*,.docx"
+                onchange="event.stopPropagation()"
+                hx-post="/keuangan/{{ id_usulan }}/row/{{ r.id }}/files"
+                hx-target="#keu-table" hx-swap="outerHTML" hx-encoding="multipart/form-data" hx-trigger="change">
+            </label>
+            {% endif %}
             {% if r.chip %}<span class="chip {{ r.chip.cls }}">{{ r.chip.label }}</span>{% endif %}
           </div>
         </td>
@@ -43,10 +60,10 @@
 
       <tr class="newrow">
         <td><input class="cell mono" type="date" name="tgl_transaksi"></td>
-        <td><input class="cell" type="text" name="keterangan"
+        <td><textarea class="cell autogrow" rows="1" name="keterangan"
             placeholder="Ketik keterangan untuk menambah baris…"
             hx-post="/keuangan/{{ id_usulan }}/row/new" hx-trigger="change"
-            hx-target="#keu-table" hx-swap="outerHTML" hx-include="closest tr"></td>
+            hx-target="#keu-table" hx-swap="outerHTML" hx-include="closest tr"></textarea></td>
         <td><input class="cell" type="text" name="satuan" placeholder="pcs"></td>
         <td><input class="cell mono r" type="text" inputmode="numeric" name="harga_satuan"></td>
         <td><input class="cell mono r" type="text" inputmode="numeric" name="qty"></td>
@@ -70,19 +87,40 @@
     </div>
     {% for a in arsip %}
     <div class="item">
-      <div style="display:flex;align-items:center;gap:9px">
+      <div style="display:flex;align-items:flex-start;gap:9px">
+        {% if a.previewable %}
+        <button type="button" class="arsip-thumb" title="Pratinjau & zoom"
+          hx-get="/arsip/{{ a.id }}/preview" hx-target="#drawer-host" hx-swap="innerHTML">
+          <img src="/arsip/{{ a.id }}/file?page=0" alt="" loading="lazy">
+        </button>
+        {% else %}
         <div class="thumb">{{ a.icon }}</div>
+        {% endif %}
         <div style="flex:1;min-width:0">
           <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ a.filename }}</div>
           <div class="muted" style="font-size:10.5px">{{ a.by }} · {{ a.date }}</div>
+          {% if a.previewable %}<button type="button" class="linklike"
+            hx-get="/arsip/{{ a.id }}/preview" hx-target="#drawer-host" hx-swap="innerHTML">🔍 Lihat & zoom</button>{% endif %}
         </div>
       </div>
       {% if a.note %}<div class="note">"{{ a.note }}"</div>{% endif %}
-      <div style="margin:9px 0 0 39px">
+      <div class="arsip-acts">
         <form method="post" action="/arsip/{{ a.id }}/process">
           <input type="hidden" name="jenis_dest" value="keu">
-          <button class="btn sm" style="background:#d1fae5;color:#065f46;border:none;box-shadow:none">→ Logbook Keuangan</button>
+          <button class="btn sm" style="background:#d1fae5;color:#065f46;border:none;box-shadow:none">→ Baris baru</button>
         </form>
+        {% set erows = rows | selectattr('editable') | list %}
+        {% if erows %}
+        <form method="post" action="/arsip/{{ a.id }}/attach" class="attach-form">
+          <input type="hidden" name="jenis_dest" value="keu">
+          <select name="row_id" class="cell-select">
+            {% for r in erows %}
+            <option value="{{ r.id }}">{{ (r.keterangan or '(baris kosong)')[:34] }} · {{ r.tgl_transaksi }}</option>
+            {% endfor %}
+          </select>
+          <button class="btn sm" title="Tambahkan berkas ini ke baris terpilih">＋ file ke baris</button>
+        </form>
+        {% endif %}
       </div>
     </div>
     {% else %}

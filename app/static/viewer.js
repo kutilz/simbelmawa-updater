@@ -88,9 +88,44 @@
     });
   }
 
-  function initAll(root) { initZoomPan(root); initWarna(root); }
+  // textarea sel tabel: tumbuh otomatis mengikuti isi (mendukung baris baru/enter)
+  function grow(t) { t.style.height = "auto"; t.style.height = (t.scrollHeight + 2) + "px"; }
+  function initAutogrow(root) {
+    (root || document).querySelectorAll("textarea.autogrow").forEach(function (t) {
+      grow(t);
+      if (t.dataset.ag) return;
+      t.dataset.ag = "1";
+      t.addEventListener("input", function () { grow(t); });
+    });
+  }
+
+  // drawer nota: tambah / hapus baris item (1 nota bisa banyak item)
+  function notaAddItem() {
+    var box = document.getElementById("nota-items");
+    if (!box) return;
+    var items = box.querySelectorAll(".nitem");
+    if (!items.length) return;
+    var clone = items[items.length - 1].cloneNode(true);
+    clone.querySelectorAll("input").forEach(function (i) { i.value = ""; });
+    var badges = clone.querySelector(".ai-badges"); if (badges) badges.remove();
+    var no = clone.querySelector(".nitem-no"); if (no) no.textContent = "#baru";
+    box.appendChild(clone);
+    var first = clone.querySelector("input"); if (first) first.focus();
+  }
+  document.addEventListener("click", function (e) {
+    if (e.target.closest("#nota-add")) { e.preventDefault(); notaAddItem(); return; }
+    var x = e.target.closest(".nitem-x");
+    if (x) {
+      e.preventDefault();
+      var box = document.getElementById("nota-items");
+      if (box && box.querySelectorAll(".nitem").length > 1) x.closest(".nitem").remove();
+    }
+  });
+
+  function initAll(root) { initZoomPan(root); initWarna(root); initAutogrow(root); }
 
   window.initZoomPan = initZoomPan;
+  window.initAutogrow = initAutogrow;
   document.addEventListener("DOMContentLoaded", function () { initAll(); });
   // drawer / fragmen disuntik lewat HTMX -> pasang ulang setelah konten masuk
   document.addEventListener("htmx:afterSwap", function (e) { initAll(e.target); });

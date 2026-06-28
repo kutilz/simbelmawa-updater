@@ -1,0 +1,72 @@
+<div class="scrim" onclick="document.getElementById('drawer-host').innerHTML=''"></div>
+<aside class="drawer">
+  <div class="dhead">
+    <div style="display:flex;align-items:center;gap:9px">
+      <div class="thumb">{{ a.icon }}</div>
+      <div>
+        <div style="font-size:14px;font-weight:700">Pratinjau arsip</div>
+        <div class="muted" style="font-size:11px">{{ a.by }} · {{ a.date }} · {{ a.jenis_label }}</div>
+      </div>
+    </div>
+    <button class="iconbtn" onclick="document.getElementById('drawer-host').innerHTML=''">{% include "icons/x.svg" %}</button>
+  </div>
+
+  <div class="dbody">
+    {% if a.note %}
+    <div class="notawarn" style="background:var(--surface-2);border-color:var(--border)">
+      <div class="t" style="color:var(--text-2)">Catatan anggota</div>
+      <div style="font-size:12px;color:var(--text-2)">"{{ a.note }}"</div>
+    </div>
+    {% endif %}
+
+    <div class="notafile">
+      {% if a.is_image or a.pdf_as_img %}
+        <div class="zoompan">
+          <img src="{{ file_url }}{{ '?page=0' if a.pdf_as_img }}" alt="{{ a.filename }}" draggable="false">
+          <div class="zptools">
+            <button type="button" data-zoom="0.4" title="Perbesar">+</button>
+            <button type="button" data-zoom="-0.4" title="Perkecil">−</button>
+            <button type="button" data-zoom="0" title="Reset">⤢</button>
+          </div>
+        </div>
+        <div class="muted zphint">Scroll / cubit untuk zoom · seret untuk geser · klik 2× reset</div>
+        {% if a.pdf_as_img and pdf_pages > 1 %}
+        <div class="pager">
+          {% for p in range(pdf_pages) %}
+          <button type="button" class="pgbtn {{ 'on' if p == 0 }}"
+            onclick="var w=this.closest('.notafile');w.querySelectorAll('.pgbtn').forEach(function(b){b.classList.remove('on')});this.classList.add('on');w.querySelector('.zoompan img').src='{{ file_url }}?page={{ p }}';">Hal {{ p + 1 }}</button>
+          {% endfor %}
+        </div>
+        {% endif %}
+      {% elif a.is_pdf %}
+        <a class="pdfcard" href="{{ file_url }}?raw=1" target="_blank" rel="noopener">
+          <span style="font-size:26px">📄</span><span>Buka PDF di tab baru →</span></a>
+      {% else %}
+        <div class="pdfcard"><span style="font-size:22px">📎</span><span>{{ a.filename }}</span></div>
+      {% endif %}
+      <div class="muted" style="font-size:11px;margin-top:8px;text-align:center">📎 {{ a.filename }}</div>
+    </div>
+
+    {% if actions %}
+    <div class="tl-drawer-acts">
+      <form method="post" action="/arsip/{{ a.id }}/process" style="margin-bottom:10px">
+        <input type="hidden" name="jenis_dest" value="{{ jenis_dest }}">
+        <button class="btn primary" style="width:100%;justify-content:center">→ Tarik jadi baris {{ jenis }} baru</button>
+      </form>
+      {% if rows %}
+      <form method="post" action="/arsip/{{ a.id }}/attach">
+        <input type="hidden" name="jenis_dest" value="{{ jenis_dest }}">
+        <div style="display:flex;gap:8px">
+          <select name="row_id" class="cell-select" style="flex:1">
+            {% for r in rows %}
+            <option value="{{ r.id }}">{% if jenis == 'keuangan' %}{{ (r.keterangan or '(baris kosong)')[:34] }} · {{ r.tgl_transaksi }}{% else %}{{ (r.kegiatan_yg_dilakukan or '(baris kosong)')[:34] }} · {{ r.tgl_pelaksanaan }}{% endif %}</option>
+            {% endfor %}
+          </select>
+          <button class="btn ai" style="white-space:nowrap">＋ file ke baris</button>
+        </div>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</aside>

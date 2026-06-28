@@ -55,6 +55,10 @@ PUBLIC_PATHS = ("/login", "/static", "/healthz")
 # Batas unggah berkas (sesuai klaim UI "maks 10 MB") + jenis yang diizinkan.
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
 ALLOWED_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".docx"}
+# Maks berkas per entri logbook — sama seperti Simbelmawa asli (10).
+MAX_FILES_PER_ENTRY = int(os.getenv("MAX_FILES_PER_ENTRY", "10"))
+# Ekstensi yang bisa dipratinjau zoomable (gambar; PDF bila PyMuPDF tersedia).
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 
 DEMO_PROJECT = {
     "id_usulan": "DEMO",
@@ -504,25 +508,47 @@ def _row_cls(r: dict) -> str:
     return ""
 
 
+def _berkas_view(jenis: str, row_id: int) -> list[dict]:
+    """Daftar berkas suatu entri (untuk chip + tombol hapus per-file)."""
+    return [{"id": b["id"], "filename": b["filename"]}
+            for b in store.list_berkas(jenis, row_id)]
+
+
 def _aug_keg(r: dict) -> dict:
     chip = _chip(r)
+    berkas = _berkas_view("kegiatan", r["id"])
     return {**r, "chip": chip, "row_cls": _row_cls(r), "berkas_name": _basename(r["berkas_path"]),
+            "berkas_list": berkas, "can_add_file": len(berkas) < MAX_FILES_PER_ENTRY,
             "show_ai": bool(r["berkas_path"]) and r["status"] != "synced" and not r.get("ai_draft"),
             "editable": r["status"] != "synced"}
 
 
 def _aug_keu(r: dict) -> dict:
     chip = _chip(r)
+    berkas = _berkas_view("keuangan", r["id"])
     return {**r, "chip": chip, "row_cls": _row_cls(r), "berkas_name": _basename(r["berkas_path"]),
+            "berkas_list": berkas, "can_add_file": len(berkas) < MAX_FILES_PER_ENTRY,
             "total_disp": _rp(r["total"]),
             "show_ai": r["status"] != "synced" and not r.get("ai_draft"),
             "editable": r["status"] != "synced"}
 
 
+def _preview_kind(filename: str | None) -> dict:
+    """Apakah berkas bisa dipratinjau zoomable: gambar, atau PDF (bila PyMuPDF ada)."""
+    ext = Path(filename or "").suffix.lower()
+    is_image = ext in IMAGE_EXTS
+    is_pdf = ext == ".pdf"
+    pdf_as_img = is_pdf and pdfview.available()
+    return {"is_image": is_image, "is_pdf": is_pdf, "pdf_as_img": pdf_as_img,
+            "previewable": is_image or pdf_as_img}
+
+
 def _aug_arsip(a: dict) -> dict:
-    icon = "📄" if (a["filename"] or "").lower().endswith(("pdf", "docx")) else "🖼️"
+    ext = Path(a["filename"] or "").suffix.lower()
+    icon = "📄" if ext in {".pdf", ".docx"} else "🖼️"
+    kind = _preview_kind(a["filename"])
     return {**a, "icon": icon, "jenis_label": "Kegiatan" if a["jenis"] == "keg" else "Keuangan",
-            "by": a["oleh"], "date": _ago(a["created_at"])}
+            "by": a["oleh"], "date": _ago(a["created_at"]), **kind}
 
 
 # ------------------------------------------------- render tabel (fragment/page)
@@ -531,7 +557,8 @@ def _keg_ctx(request: Request, idu: str) -> dict:
     arsip = [{**_aug_arsip(a)} for a in store.list_arsip(idu, processed=False)]
     return {"request": request, "jenis": "kegiatan", "id_usulan": idu,
             "rows": rows, "counts": store.counts("kegiatan", idu),
-            "arsip": arsip, "ai_label": ai.provider_label()}
+            "arsip": arsip, "ai_label": ai.provider_label(),
+            "max_files": MAX_FILES_PER_ENTRY}
 
 
 def _keu_ctx(request: Request, idu: str) -> dict:
@@ -539,7 +566,7 @@ def _keu_ctx(request: Request, idu: str) -> dict:
     arsip = [{**_aug_arsip(a)} for a in store.list_arsip(idu, processed=False)]
     return {"request": request, "jenis": "keuangan", "id_usulan": idu,
             "rows": rows, "counts": store.counts("keuangan", idu),
-            "arsip": arsip,
+            "arsip": arsip, "max_files": MAX_FILES_PER_ENTRY,
             "total_spent": _rp(store.sum_total(idu)), "ai_label": ai.provider_label()}
 
 
@@ -726,6 +753,68 @@ def row_delete(request: Request, jenis: str, id_usulan: str, row_id: int):
     return _fragment(request, jenis, id_usulan, "Baris dihapus")
 
 
+# --------------------------------------------- berkas per baris logbook (maks 10)
+@app.post("/{jenis}/{id_usulan}/row/{row_id}/files")
+async def row_add_files(request: Request, jenis: str, id_usulan: str, row_id: int,
+                        berkas: list[UploadFile] = File(default=[])):
+    row = store.get(jenis, row_id)
+    if not row or row["status"] == "synced":
+        return _fragment(request, jenis, id_usulan, "Baris terkunci (sudah tersinkron)")
+    files = [f for f in (berkas or []) if f and f.filename]
+    slots = MAX_FILES_PER_ENTRY - store.count_berkas(jenis, row_id)
+    added, rejected = 0, []
+    for f in files:
+        if slots <= 0:
+            rejected.append(f"{f.filename} (maks {MAX_FILES_PER_ENTRY})")
+            continue
+        path, fname, err = _save_upload(f)
+        if err:
+            rejected.append(f"{fname} ({err})")
+            continue
+        store.add_berkas(jenis, row_id, path, fname)
+        added += 1
+        slots -= 1
+    if added and rejected:
+        toast = f"{added} file ditambah · {len(rejected)} ditolak: {', '.join(rejected)}"
+    elif rejected:
+        toast = "Tak ada yang ditambah — " + ", ".join(rejected)
+    else:
+        toast = f"{added} file ditambah ke baris"
+    return _fragment(request, jenis, id_usulan, toast)
+
+
+@app.post("/{jenis}/{id_usulan}/row/{row_id}/file/{berkas_id}/delete")
+def row_delete_file(request: Request, jenis: str, id_usulan: str,
+                    row_id: int, berkas_id: int):
+    store.delete_berkas(jenis, row_id, berkas_id)
+    return _fragment(request, jenis, id_usulan, "File dihapus dari baris")
+
+
+@app.get("/{jenis}/{id_usulan}/row/{row_id}/file/{berkas_id}")
+def row_get_file(request: Request, jenis: str, id_usulan: str, row_id: int,
+                 berkas_id: int, page: int = 0, raw: int = 0):
+    """Sajikan satu berkas entri (pratinjau zoomable)."""
+    b = store.get_berkas(berkas_id)
+    if not b or b["jenis"] != jenis or b["row_id"] != row_id:
+        return Response("Tak ada berkas", status_code=404)
+    return _serve_berkas({"berkas_path": b["path"]}, page=page, raw=bool(raw))
+
+
+@app.get("/{jenis}/{id_usulan}/row/{row_id}/file/{berkas_id}/preview",
+         response_class=HTMLResponse)
+def row_file_preview(request: Request, jenis: str, id_usulan: str,
+                     row_id: int, berkas_id: int):
+    """Drawer pratinjau zoomable untuk satu berkas entri logbook."""
+    b = store.get_berkas(berkas_id)
+    if not b or b["jenis"] != jenis or b["row_id"] != row_id:
+        return Response("", status_code=404)
+    kind = _preview_kind(b["filename"])
+    pdf_pages = pdfview.page_count(b["path"]) if kind["pdf_as_img"] else 0
+    return templates.TemplateResponse("_file_preview.html", {
+        "request": request, "filename": b["filename"], "pdf_pages": pdf_pages,
+        "file_url": f"/{jenis}/{id_usulan}/row/{row_id}/file/{berkas_id}", **kind})
+
+
 # ----------------------------------------------------------------- AI (HTMX)
 def _keg_context(request: Request, idu: str, limit: int = 8) -> str:
     """Ringkasan proyek + kegiatan terbaru, agar draft AI nyambung linear."""
@@ -889,16 +978,51 @@ def keu_row_file(request: Request, id_usulan: str, row_id: int,
 
 @app.post("/keuangan/{id_usulan}/row/{row_id}/nota/apply")
 async def nota_apply(request: Request, id_usulan: str, row_id: int):
-    # Nilai sudah bisa diedit & ditinjau user langsung di drawer, jadi simpan
-    # sebagai entri biasa (bukan draft) — siap disinkron tanpa langkah "terima".
+    # Satu nota bisa berisi banyak item. Item pertama mengisi baris ini; item
+    # berikutnya jadi baris baru yang berbagi berkas nota yang sama. Nilai sudah
+    # ditinjau user di drawer -> simpan sebagai entri biasa (bukan draft).
     form = await request.form()
-    store.update_fields("keuangan", row_id, {
-        "keterangan": form.get("keterangan", ""), "tgl_transaksi": form.get("tgl", ""),
-        "satuan": form.get("satuan", ""), "harga_satuan": form.get("harga", ""),
-        "qty": form.get("qty", ""), "total": form.get("total", ""),
-    })
-    store.clear_ai_draft("keuangan", row_id)
-    return _fragment(request, "keuangan", id_usulan, "Data nota disimpan ke baris ✓")
+    kets = form.getlist("keterangan")
+    satuans = form.getlist("satuan")
+    hargas = form.getlist("harga")
+    qtys = form.getlist("qty")
+    totals = form.getlist("total")
+    tgl = form.get("tgl", "")
+
+    base = store.get("keuangan", row_id)
+    berkas = base.get("berkas_path") if base else None
+    oleh = base.get("oleh") if base else None
+
+    def at(lst: list, i: int) -> str:
+        return (lst[i] if i < len(lst) else "").strip()
+
+    n = max(len(kets), len(satuans), len(hargas), len(qtys), len(totals), 0)
+    created, first_done = 0, False
+    for i in range(n):
+        ket, harga, qty = at(kets, i), at(hargas, i), at(qtys, i)
+        total, satuan = at(totals, i), at(satuans, i)
+        if not (ket or harga or total):
+            continue  # baris kosong di drawer -> lewati
+        if not total and harga and qty:
+            try:
+                total = fmt_num(float(harga) * float(qty))
+            except ValueError:
+                pass
+        data = {"keterangan": ket, "tgl_transaksi": tgl, "satuan": satuan or "pcs",
+                "harga_satuan": harga or "0", "qty": qty or "1", "total": total or "0"}
+        if not first_done and base:
+            store.update_fields("keuangan", row_id, data)
+            store.clear_ai_draft("keuangan", row_id)
+            first_done = True
+        else:
+            store.add("keuangan", id_usulan, data, berkas_path=berkas, oleh=oleh)
+        created += 1
+
+    if created == 0:
+        return _fragment(request, "keuangan", id_usulan, "Tak ada item terisi")
+    msg = "Data nota disimpan ke baris ✓" if created == 1 \
+        else f"{created} item nota disimpan ke {created} baris ✓"
+    return _fragment(request, "keuangan", id_usulan, msg)
 
 
 # --------------------------------------------- tarik arsip ke tabel (maintainer)
@@ -926,6 +1050,60 @@ def arsip_process(request: Request, arsip_id: int, jenis_dest: str = Form("keg")
     store.mark_arsip_processed(arsip_id)
     _set_flash(request, "Arsip ditarik ke tabel · jalankan AI untuk isi")
     return RedirectResponse(dest, status_code=303)
+
+
+@app.post("/arsip/{arsip_id}/attach")
+def arsip_attach(request: Request, arsip_id: int,
+                 jenis_dest: str = Form(...), row_id: int = Form(...)):
+    """Lampirkan berkas arsip ke baris logbook yang SUDAH ada (bukan baris baru)."""
+    if (blocked := _block_non_maintainer(request, _back(request))):
+        return blocked
+    a = store.get_arsip(arsip_id)
+    jenis = "keuangan" if jenis_dest == "keu" else "kegiatan"
+    row = store.get(jenis, row_id)
+    if not a or not row:
+        _set_flash(request, "Arsip atau baris tak ditemukan")
+        return RedirectResponse(_back(request), status_code=303)
+    dest = f"/{jenis}/{a['id_usulan']}"
+    if row["status"] == "synced":
+        _set_flash(request, "Baris sudah tersinkron — tak bisa tambah file")
+    elif store.count_berkas(jenis, row_id) >= MAX_FILES_PER_ENTRY:
+        _set_flash(request, f"Baris sudah {MAX_FILES_PER_ENTRY} file (maksimum)")
+    else:
+        if a.get("berkas_path"):
+            store.add_berkas(jenis, row_id, a["berkas_path"], a["filename"])
+        store.mark_arsip_processed(arsip_id)
+        _set_flash(request, "Berkas arsip ditambahkan ke baris ✓")
+    return RedirectResponse(dest, status_code=303)
+
+
+@app.get("/arsip/{arsip_id}/file")
+def arsip_file(request: Request, arsip_id: int, page: int = 0, raw: int = 0):
+    """Sajikan berkas arsip untuk pratinjau (zoomable, render PDF->PNG)."""
+    return _serve_berkas(store.get_arsip(arsip_id), page=page, raw=bool(raw))
+
+
+@app.get("/arsip/{arsip_id}/preview", response_class=HTMLResponse)
+def arsip_preview(request: Request, arsip_id: int, actions: int = 1):
+    """Drawer pratinjau berkas arsip + aksi tarik/lampirkan ke baris."""
+    a = store.get_arsip(arsip_id)
+    if not a:
+        return Response("", status_code=404)
+    aug = _aug_arsip(a)
+    bpath = a.get("berkas_path") or ""
+    pdf_pages = pdfview.page_count(bpath) if aug["pdf_as_img"] else 0
+    jenis = "keuangan" if a["jenis"] == "keu" else "kegiatan"
+    idu = a["id_usulan"]
+    rows = []
+    if actions:
+        aug_fn = _aug_keu if jenis == "keuangan" else _aug_keg
+        rows = [aug_fn(r) for r in reversed(store.list(jenis, id_usulan=idu))]
+        rows = [r for r in rows if r["editable"]]
+    return templates.TemplateResponse("_arsip_preview.html", {
+        "request": request, "a": aug, "file_url": f"/arsip/{arsip_id}/file",
+        "pdf_pages": pdf_pages, "actions": bool(actions) and _is_maintainer(request),
+        "jenis": jenis, "jenis_dest": a["jenis"], "id_usulan": idu, "rows": rows,
+    })
 
 
 # ------------------------------------------------- sinkron / tarik (Simbelmawa)

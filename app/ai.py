@@ -110,99 +110,125 @@ def _strip_fence(text: str) -> str:
 # ----------------------------------------------------------------- nota / struk
 def read_nota(berkas_path: str | None, note: str = "") -> dict[str, Any]:
     """
-    Ekstrak data transaksi dari nota dengan grounding deterministik.
+    Ekstrak SEMUA baris item dari satu nota/struk dengan grounding deterministik.
+
+    Satu nota umumnya berisi banyak item (mis. 5 barang + admin + ongkir). Tiap
+    item dikembalikan sebagai baris tersendiri agar bisa jadi banyak entri logbook.
 
     Kembalikan dict siap pakai UI:
-        {store, keterangan, satuan, harga, qty, total, tgl, live,
-         needs_review: bool, warnings: [str], fields: [{label, value, status, hint}]}
+        {store, tgl, live, warnings: [str],
+         items: [{keterangan, satuan, harga, qty, total, fields, needs_review}, ...]}
     """
     prompt = (
-        "Kamu asisten pembukuan PKM. Baca nota/struk belanja ini dan ekstrak satu "
-        "baris pengeluaran utama. Catatan dari pengguna: "
-        f"\"{note or '-'}\". Gunakan angka Rupiah TANPA titik/koma. "
-        "PENTING: jika sebuah nilai tidak terbaca dengan yakin pada gambar, kembalikan "
-        "null untuk field itu — JANGAN menebak. Lebih baik null daripada salah."
+        "Kamu asisten pembukuan PKM. Baca nota/struk belanja ini dan ekstrak SEMUA "
+        "baris item belanja sebagai array. Satu nota biasanya punya beberapa item — "
+        "pisahkan tiap barang menjadi satu item. Biaya admin, biaya layanan, dan "
+        "ongkos kirim (ongkir) DIMASUKKAN sebagai item tersendiri (qty 1). "
+        f"Catatan dari pengguna: \"{note or '-'}\". "
+        "Gunakan angka Rupiah TANPA titik/koma. Tanggal transaksi satu untuk seluruh nota. "
+        "PENTING: jika sebuah nilai tidak terbaca dengan yakin, kembalikan null untuk "
+        "field itu — JANGAN menebak. Lebih baik null daripada salah."
     )
     schema = (
-        'Balas HANYA JSON (boleh null per field): {"store": str|null, '
-        '"keterangan": str|null, "satuan": str|null, "harga": int|null, '
-        '"qty": int|null, "total": int|null, "tgl": "YYYY-MM-DD"|null}.'
+        'Balas HANYA JSON: {"store": str|null, "tgl": "YYYY-MM-DD"|null, '
+        '"items": [{"keterangan": str|null, "satuan": str|null, "harga": int|null, '
+        '"qty": int|null, "total": int|null}]}. Sertakan SEMUA item; jangan gabungkan.'
     )
     data = _gemini(prompt, berkas_path, schema)
     live = data is not None
     if not data:
         data = _heuristic_nota(berkas_path, note)
 
-    harga = _to_int_opt(data.get("harga"))
-    qty = _to_int_opt(data.get("qty"))
-    total = _to_int_opt(data.get("total"))
     tgl_raw = (data.get("tgl") or "").strip()
     tgl, tgl_status, tgl_hint = _check_date(tgl_raw)
-    satuan = (str(data.get("satuan") or "").strip() or "pcs")
-    keterangan = str(data.get("keterangan") or note or "").strip()
     store_name = str(data.get("store") or "").strip() or "NOTA"
 
-    # ---- grounding aritmetika: total == harga × qty (toleransi pembulatan) ----
+    raw_items = data.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        # bentuk lama / heuristik: satu item dari field tingkat-atas
+        raw_items = [data]
+
+    warnings: list[str] = []
+    if not live:
+        warnings.append("Tanpa kunci AI: nilai di bawah adalah tebakan kasar, wajib dicek.")
+    if tgl_status != OK and tgl_hint:
+        warnings.append(tgl_hint)
+
+    items: list[dict[str, Any]] = []
+    for idx, raw in enumerate(raw_items, start=1):
+        if not isinstance(raw, dict):
+            continue
+        item = _build_nota_item(raw, note if idx == 1 else "", tgl, tgl_status,
+                                tgl_hint, live, idx, warnings)
+        items.append(item)
+
+    if not items:  # jaga-jaga: selalu ada minimal satu baris untuk diisi
+        items.append(_build_nota_item({}, note, tgl, tgl_status, tgl_hint, live, 1, warnings))
+
+    return {
+        "store": store_name,
+        "tgl": tgl,
+        "live": live,
+        "warnings": warnings,
+        "items": items,
+    }
+
+
+def _build_nota_item(raw: dict[str, Any], note: str, tgl: str, tgl_status: str,
+                     tgl_hint: str, live: bool, idx: int,
+                     warnings: list[str]) -> dict[str, Any]:
+    """Susun satu baris item nota + status grounding per field."""
+    harga = _to_int_opt(raw.get("harga"))
+    qty = _to_int_opt(raw.get("qty"))
+    total = _to_int_opt(raw.get("total"))
+    satuan = (str(raw.get("satuan") or "").strip() or "pcs")
+    keterangan = str(raw.get("keterangan") or note or "").strip()
+
     expected = (harga * qty) if (harga is not None and qty is not None) else None
     arith_consistent = (
         expected is not None and total is not None
         and abs(expected - total) <= max(1, round(0.01 * max(total, 1)))
     )
 
-    warnings: list[str] = []
-
-    def num_status(val: int | None, in_arith: bool) -> str:
+    def num_status(val: int | None) -> str:
         if val is None:
             return MISSING
-        if live and in_arith and arith_consistent:
-            return OK            # konsisten & dibaca model -> terverifikasi
-        return CHECK             # ada tapi belum terverifikasi (atau jalur heuristik)
+        if live and arith_consistent:
+            return OK
+        return CHECK
 
-    harga_status = num_status(harga, in_arith=True)
-    qty_status = num_status(qty, in_arith=True)
-    total_status = num_status(total, in_arith=True)
+    harga_status = num_status(harga)
+    qty_status = num_status(qty)
+    total_status = num_status(total)
 
+    label = f"Item {idx}"
     if expected is not None and total is not None and not arith_consistent:
         warnings.append(
-            f"Harga × qty = {_rp(expected)}, tapi total tertulis {_rp(total)} — angka tak cocok."
-        )
+            f"{label}: harga × qty = {_rp(expected)}, tapi total {_rp(total)} — tak cocok.")
         harga_status = total_status = qty_status = CHECK
-    if total is None and (harga is not None or qty is not None):
-        warnings.append("Total tak terbaca dari nota — isi/cek manual.")
-    if harga is None and total is None:
-        warnings.append("Nominal tak terbaca — periksa berkas atau isi manual.")
-    if not live:
-        warnings.append("Tanpa kunci AI: nilai di bawah adalah tebakan kasar, wajib dicek.")
-    if tgl_status != OK and tgl_hint:
-        warnings.append(tgl_hint)
+    elif total is None and (harga is not None or qty is not None):
+        warnings.append(f"{label}: total tak terbaca — isi/cek manual.")
 
-    # keterangan selalu interpretif -> minimal "perlu cek" (atau missing bila kosong)
     ket_status = CHECK if keterangan else MISSING
-
-    out = {
-        "store": store_name,
+    fields = [
+        {"label": "Keterangan", "value": keterangan or "—", "status": ket_status,
+         "hint": "Periksa ejaan & maksud terhadap berkas."},
+        {"label": "Harga", "value": _rp(harga), "status": harga_status,
+         "hint": "" if harga_status == OK else "Cocokkan dengan angka di nota."},
+        {"label": "Qty", "value": f"{qty if qty is not None else '—'} {satuan}",
+         "status": qty_status, "hint": ""},
+        {"label": "Total", "value": _rp(total), "status": total_status,
+         "hint": "" if total_status == OK else "Pastikan = harga × qty."},
+    ]
+    return {
         "keterangan": keterangan,
         "satuan": satuan,
         "harga": str(harga) if harga is not None else "",
         "qty": str(qty) if qty is not None else "",
         "total": str(total) if total is not None else "",
-        "tgl": tgl,
-        "live": live,
-        "warnings": warnings,
+        "fields": fields,
+        "needs_review": any(f["status"] != OK for f in fields),
     }
-    out["fields"] = [
-        {"label": "Keterangan", "value": keterangan or "—", "status": ket_status,
-         "hint": "Periksa ejaan & maksud terhadap berkas."},
-        {"label": "Tanggal", "value": tgl or "—", "status": tgl_status, "hint": tgl_hint},
-        {"label": "Harga satuan", "value": _rp(harga), "status": harga_status,
-         "hint": "" if harga_status == OK else "Cocokkan dengan angka di nota."},
-        {"label": "Qty / Satuan", "value": f"{qty if qty is not None else '—'} {satuan}",
-         "status": qty_status, "hint": ""},
-        {"label": "Total", "value": _rp(total), "status": total_status,
-         "hint": "" if total_status == OK else "Pastikan = harga × qty."},
-    ]
-    out["needs_review"] = any(f["status"] != OK for f in out["fields"])
-    return out
 
 
 # --------------------------------------------------------------- kegiatan draft

@@ -1,0 +1,43 @@
+<div class="scrim" onclick="document.getElementById('drawer-host').innerHTML=''"></div>
+<aside class="drawer">
+  <div class="dhead">
+    <div style="display:flex;align-items:center;gap:9px">
+      <div class="ai-ic">🔍</div>
+      <div>
+        <div style="font-size:14px;font-weight:700">Pratinjau berkas</div>
+        <div class="muted" style="font-size:11px">{{ filename }}</div>
+      </div>
+    </div>
+    <button class="iconbtn" onclick="document.getElementById('drawer-host').innerHTML=''">{% include "icons/x.svg" %}</button>
+  </div>
+
+  <div class="dbody">
+    <div class="notafile">
+      {% if is_image or pdf_as_img %}
+        <div class="zoompan">
+          <img src="{{ file_url }}{{ '?page=0' if pdf_as_img }}" alt="{{ filename }}" draggable="false">
+          <div class="zptools">
+            <button type="button" data-zoom="0.4" title="Perbesar">+</button>
+            <button type="button" data-zoom="-0.4" title="Perkecil">−</button>
+            <button type="button" data-zoom="0" title="Reset">⤢</button>
+          </div>
+        </div>
+        <div class="muted zphint">Scroll / cubit untuk zoom · seret untuk geser · klik 2× reset</div>
+        {% if pdf_as_img and pdf_pages > 1 %}
+        <div class="pager">
+          {% for p in range(pdf_pages) %}
+          <button type="button" class="pgbtn {{ 'on' if p == 0 }}"
+            onclick="var w=this.closest('.notafile');w.querySelectorAll('.pgbtn').forEach(function(b){b.classList.remove('on')});this.classList.add('on');w.querySelector('.zoompan img').src='{{ file_url }}?page={{ p }}';">Hal {{ p + 1 }}</button>
+          {% endfor %}
+        </div>
+        {% endif %}
+      {% elif is_pdf %}
+        <a class="pdfcard" href="{{ file_url }}?raw=1" target="_blank" rel="noopener">
+          <span style="font-size:26px">📄</span><span>Buka PDF di tab baru →</span></a>
+      {% else %}
+        <div class="pdfcard"><span style="font-size:22px">📎</span><span>{{ filename }}</span></div>
+      {% endif %}
+      <div class="muted" style="font-size:11px;margin-top:8px;text-align:center">📎 {{ filename }}</div>
+    </div>
+  </div>
+</aside>

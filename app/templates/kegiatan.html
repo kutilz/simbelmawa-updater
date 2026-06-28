@@ -64,6 +64,8 @@
       page.querySelectorAll('.tabpane').forEach(function(p){
         p.hidden = (p.dataset.pane !== t.dataset.pane);
       });
+      // textarea sel di pane yang tadinya hidden perlu di-grow ulang (scrollHeight=0 saat hidden)
+      if (window.initAutogrow) window.initAutogrow(page);
     });
   });
 })();

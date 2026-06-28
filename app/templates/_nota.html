@@ -5,7 +5,7 @@
       <div class="ai-ic">{% include "icons/sparkle.svg" %}</div>
       <div>
         <div style="font-size:14px;font-weight:700">Baca nota dengan AI</div>
-        <div class="muted" style="font-size:11px">{{ ai_label }} · cocokkan & sunting bila perlu</div>
+        <div class="muted" style="font-size:11px">{{ ai_label }} · 1 nota bisa banyak item</div>
       </div>
     </div>
     <button class="iconbtn" onclick="document.getElementById('drawer-host').innerHTML=''">{% include "icons/x.svg" %}</button>
@@ -50,56 +50,48 @@
       <div class="muted" style="font-size:11px;margin-top:8px;text-align:center">📎 {{ file }}</div>
     </div>
 
-    {# ---- ringkasan grounding AI (read-only): mana yang terverifikasi vs perlu cek ---- #}
-    <div class="ai-summary-h">Hasil baca AI · status</div>
-    <div class="ai-badges">
-      {% for f in nota.fields %}
-      <span class="fbadge {{ f.status }}" title="{{ f.hint }}">
-        {{ f.label }}:
-        {% if f.status == 'ok' %}✓{% elif f.status == 'missing' %}—{% else %}?{% endif %}
-      </span>
-      {% endfor %}
-    </div>
-
-    {# ---- FORM EDITABLE: user bebas perbaiki sebelum simpan ke baris ---- #}
+    {# ---- FORM EDITABLE: banyak item, tiap item jadi satu baris logbook ---- #}
     <form class="nota-form"
           hx-post="/keuangan/{{ id_usulan }}/row/{{ row_id }}/nota/apply"
           hx-target="#keu-table" hx-swap="outerHTML"
           hx-on::after-request="document.getElementById('drawer-host').innerHTML=''">
       <label class="nf">
-        <span>Keterangan</span>
-        <input type="text" name="keterangan" value="{{ nota.keterangan }}" placeholder="mis. Sewa alat sensor">
+        <span>Tanggal transaksi (berlaku untuk semua item)</span>
+        <input type="date" name="tgl" value="{{ nota.tgl }}">
       </label>
-      <div class="nf-grid">
-        <label class="nf">
-          <span>Tanggal</span>
-          <input type="date" name="tgl" value="{{ nota.tgl }}">
-        </label>
-        <label class="nf">
-          <span>Satuan</span>
-          <input type="text" name="satuan" value="{{ nota.satuan }}" placeholder="pcs">
-        </label>
+
+      <div class="ai-summary-h">Item terbaca · {{ nota['items']|length }} baris — sunting / tambah / hapus</div>
+      <div id="nota-items">
+        {% for it in nota['items'] %}
+        <div class="nitem">
+          <div class="nitem-top">
+            <span class="nitem-no">#{{ loop.index }}</span>
+            <div class="ai-badges">
+              {% for f in it.fields %}
+              <span class="fbadge {{ f.status }}" title="{{ f.hint }}">{{ f.label }}:
+                {% if f.status == 'ok' %}✓{% elif f.status == 'missing' %}—{% else %}?{% endif %}</span>
+              {% endfor %}
+            </div>
+            <button type="button" class="iconbtn del nitem-x" title="Hapus item">{% include "icons/x.svg" %}</button>
+          </div>
+          <input class="ni-ket" type="text" name="keterangan" value="{{ it.keterangan }}" placeholder="Keterangan item">
+          <div class="nitem-grid">
+            <input type="text" name="satuan" value="{{ it.satuan }}" placeholder="satuan">
+            <input type="text" inputmode="numeric" name="harga" value="{{ it.harga }}" placeholder="harga">
+            <input type="text" inputmode="numeric" name="qty" value="{{ it.qty }}" placeholder="qty">
+            <input type="text" inputmode="numeric" name="total" value="{{ it.total }}" placeholder="total">
+          </div>
+        </div>
+        {% endfor %}
       </div>
-      <div class="nf-grid3">
-        <label class="nf">
-          <span>Harga satuan</span>
-          <input type="text" inputmode="numeric" name="harga" value="{{ nota.harga }}" placeholder="0">
-        </label>
-        <label class="nf">
-          <span>Qty</span>
-          <input type="text" inputmode="numeric" name="qty" value="{{ nota.qty }}" placeholder="1">
-        </label>
-        <label class="nf">
-          <span>Total</span>
-          <input type="text" inputmode="numeric" name="total" value="{{ nota.total }}" placeholder="0">
-        </label>
-      </div>
-      <p class="muted" style="font-size:11px;margin:2px 0 10px">
-        Total dihitung ulang otomatis dari harga × qty saat disimpan bila kamu mengubah angkanya.</p>
+
+      <button type="button" id="nota-add" class="btn ghost sm" style="margin:0 0 10px">＋ Tambah item</button>
+      <p class="muted" style="font-size:11px;margin:2px 0 12px">
+        Tiap item jadi satu baris logbook. Total dihitung ulang dari harga × qty bila dikosongkan. Semua item berbagi berkas nota yang sama.</p>
       <div style="display:flex;gap:9px">
         <button type="button" class="btn ghost" style="flex:1"
                 onclick="document.getElementById('drawer-host').innerHTML=''">Batal</button>
-        <button class="btn ai" style="flex:2;justify-content:center">Simpan ke baris →</button>
+        <button class="btn ai" style="flex:2;justify-content:center">Simpan ke logbook →</button>
       </div>
     </form>
   </div>

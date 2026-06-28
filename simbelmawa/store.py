@@ -119,6 +119,19 @@ CREATE TABLE IF NOT EXISTS arsip (
     processed INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
 );
+
+-- Berkas per entri logbook (kegiatan/keuangan). Simbelmawa mengizinkan sampai
+-- 10 berkas per entri; tabel ini menyimpan SEMUA berkas suatu baris. Kolom
+-- berkas_path di tabel kegiatan/keuangan tetap menyimpan berkas pertama (primary)
+-- untuk thumbnail & pembacaan nota.
+CREATE TABLE IF NOT EXISTS entry_berkas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    jenis TEXT NOT NULL,          -- 'kegiatan' | 'keuangan'
+    row_id INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
 """
 
 def fmt_num(value) -> str:
@@ -128,6 +141,14 @@ def fmt_num(value) -> str:
     except (TypeError, ValueError):
         return str(value)
     return str(int(f)) if f.is_integer() else str(f)
+
+
+def _display_name(path: str | None) -> str:
+    """Nama tampil berkas: buang prefiks timestamp '<ms>-' dari nama tersimpan."""
+    if not path:
+        return ""
+    name = Path(path).name
+    return name.split("-", 1)[-1] if "-" in name else name
 
 
 FIELDS = {
@@ -169,6 +190,21 @@ class Store:
             cols = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
             if col not in cols:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        # Backfill entry_berkas dari berkas_path lama (idempotent: hanya bila belum ada).
+        for jenis in ("kegiatan", "keuangan"):
+            rows = self.db.execute(
+                f"SELECT id, berkas_path FROM {jenis} "
+                "WHERE berkas_path IS NOT NULL AND berkas_path <> ''").fetchall()
+            for r in rows:
+                exists = self.db.execute(
+                    "SELECT 1 FROM entry_berkas WHERE jenis=? AND row_id=?",
+                    (jenis, r["id"])).fetchone()
+                if not exists:
+                    self.db.execute(
+                        "INSERT INTO entry_berkas (jenis, row_id, path, filename, created_at) "
+                        "VALUES (?,?,?,?,?)",
+                        (jenis, r["id"], r["berkas_path"],
+                         _display_name(r["berkas_path"]), self._now()))
 
     def add(self, jenis: str, id_usulan: str, data: dict[str, Any],
             berkas_path: str | None = None, ai_draft: bool = False,
@@ -183,7 +219,11 @@ class Store:
             f"INSERT INTO {jenis} ({','.join(cols)}) VALUES ({placeholders})", vals
         )
         self.db.commit()
-        return cur.lastrowid
+        row_id = cur.lastrowid
+        # berkas pertama -> catat juga di entry_berkas (sumber tunggal daftar berkas)
+        if berkas_path:
+            self.add_berkas(jenis, row_id, berkas_path)
+        return row_id
 
     def update_fields(self, jenis: str, row_id: int, data: dict[str, Any]) -> None:
         """Tulis sebagian field; hitung ulang total keuangan; reset error->pending."""
@@ -284,7 +324,49 @@ class Store:
         row = self.get(jenis, row_id)
         if row and row.get("arsip_id"):
             self.db.execute("UPDATE arsip SET processed=0 WHERE id=?", (row["arsip_id"],))
+        self.db.execute("DELETE FROM entry_berkas WHERE jenis=? AND row_id=?", (jenis, row_id))
         self.db.execute(f"DELETE FROM {jenis} WHERE id=?", (row_id,))
+        self.db.commit()
+
+    # --------------------------------------------------------- berkas per entri
+    def add_berkas(self, jenis: str, row_id: int, path: str,
+                   filename: str | None = None) -> int:
+        """Tambah satu berkas ke entri. Set berkas_path (primary) bila masih kosong."""
+        filename = filename or _display_name(path)
+        cur = self.db.execute(
+            "INSERT INTO entry_berkas (jenis, row_id, path, filename, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (jenis, row_id, path, filename, self._now()),
+        )
+        row = self.get(jenis, row_id)
+        if row is not None and not row.get("berkas_path"):
+            self.db.execute(f"UPDATE {jenis} SET berkas_path=? WHERE id=?", (path, row_id))
+        self.db.commit()
+        return cur.lastrowid
+
+    def list_berkas(self, jenis: str, row_id: int) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM entry_berkas WHERE jenis=? AND row_id=? ORDER BY id",
+            (jenis, row_id))]
+
+    def count_berkas(self, jenis: str, row_id: int) -> int:
+        r = self.db.execute(
+            "SELECT COUNT(*) AS c FROM entry_berkas WHERE jenis=? AND row_id=?",
+            (jenis, row_id)).fetchone()
+        return int(r["c"]) if r else 0
+
+    def get_berkas(self, berkas_id: int) -> dict | None:
+        r = self.db.execute("SELECT * FROM entry_berkas WHERE id=?", (berkas_id,)).fetchone()
+        return dict(r) if r else None
+
+    def delete_berkas(self, jenis: str, row_id: int, berkas_id: int) -> None:
+        """Hapus satu berkas; perbarui berkas_path primary ke berkas tersisa pertama."""
+        self.db.execute(
+            "DELETE FROM entry_berkas WHERE id=? AND jenis=? AND row_id=?",
+            (berkas_id, jenis, row_id))
+        rest = self.list_berkas(jenis, row_id)
+        primary = rest[0]["path"] if rest else None
+        self.db.execute(f"UPDATE {jenis} SET berkas_path=? WHERE id=?", (primary, row_id))
         self.db.commit()
 
     # ----------------------------------------------------------- remote cache

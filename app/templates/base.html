@@ -7,9 +7,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css?v=6">
+  <link rel="stylesheet" href="/static/style.css?v=7">
+  <script>try{if(localStorage.getItem('nav-collapsed')==='1')document.documentElement.classList.add('nav-collapsed');}catch(e){}</script>
   <script src="https://unpkg.com/htmx.org@1.9.12"></script>
-  <script src="/static/viewer.js?v=2" defer></script>
+  <script src="/static/viewer.js?v=3" defer></script>
 </head>
 <body>
 <div class="app">
@@ -60,6 +61,11 @@
   {# -------------------------------------------------------------- MAIN #}
   <div class="main">
     <header class="topbar">
+      <button type="button" class="navtoggle" id="navtoggle"
+              title="Sembunyikan / tampilkan menu" aria-label="Sembunyikan / tampilkan menu">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      </button>
       <div style="min-width:0">
         <div class="title">{{ project.judul }}</div>
         <div class="meta">
@@ -108,6 +114,16 @@
   }
   {% if flash %}showToast({{ flash|tojson }});{% endif %}
   document.body.addEventListener('show-toast', e => showToast((e.detail && e.detail.msg) || 'OK'));
+
+  // toggle sidebar (collapse jadi rail ikon) — state diingat di localStorage
+  (function(){
+    var btn = document.getElementById('navtoggle');
+    if (!btn) return;
+    btn.addEventListener('click', function(){
+      var on = document.documentElement.classList.toggle('nav-collapsed');
+      try{ localStorage.setItem('nav-collapsed', on ? '1' : '0'); }catch(e){}
+    });
+  })();
 </script>
 {% block scripts %}{% endblock %}
 </body>

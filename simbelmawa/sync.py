@@ -99,7 +99,11 @@ class Synchronizer:
 
     # --------------------------------------------------------------- internal
     def _send_one(self, jenis: str, row: dict) -> dict:
-        files = [row["berkas_path"]] if row.get("berkas_path") else None
+        # Semua berkas entri (Simbelmawa terima sampai 10 per entri).
+        paths = [b["path"] for b in self.store.list_berkas(jenis, row["id"])]
+        if not paths and row.get("berkas_path"):
+            paths = [row["berkas_path"]]
+        files = paths or None
         if jenis == "kegiatan":
             # AI sengaja tak mengisi capaian/menit (tak ada sumbernya). Bila anggota
             # menerima draft tanpa mengisinya, kirim "0" (non-jawaban jujur) — jangan
