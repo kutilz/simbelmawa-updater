@@ -19,6 +19,7 @@ import secrets
 import time
 from pathlib import Path
 
+import httpx
 from cryptography.fernet import Fernet, InvalidToken
 
 from simbelmawa import (
@@ -151,17 +152,30 @@ class AuthManager:
         client = SimbelmawaClient(username, pwd)
         try:
             client.login()
-        except SimbelmawaError:
+        except (SimbelmawaError, httpx.HTTPError, OSError):
+            # Upstream/jaringan lagi mati: anggap saja belum login. Dicoba lagi
+            # di request berikutnya, bukan meledakkan pemanggilnya.
             return None
         self._clients[username] = client
         return client
 
     def warm_remembered(self) -> int:
-        """Pra-login akun yang diingat (best-effort) saat startup. Kembalikan jumlah sukses."""
+        """Pra-login akun yang diingat (best-effort) saat startup. Kembalikan jumlah sukses.
+
+        Tidak pernah raise: dipanggil dari startup hook, dan exception di sana
+        bikin uvicorn exit lalu systemd restart-loop tanpa henti.
+        """
         ok = 0
-        for acc in self.store.remembered_accounts():
-            if self.client_for(acc["username"]) is not None:
-                ok += 1
+        try:
+            accounts = self.store.remembered_accounts()
+        except Exception:
+            return 0
+        for acc in accounts:
+            try:
+                if self.client_for(acc["username"]) is not None:
+                    ok += 1
+            except Exception:
+                continue
         return ok
 
     # -------------------------------------------------------- proyek & roster
