@@ -418,8 +418,9 @@ class SimbelmawaClient:
                            setuju: bool) -> dict[str, Any]:
         """Setujui (`setuju=True`) atau tolak satu entri logbook mahasiswa.
 
-        Perhatian: di Simbelmawa keputusan ini TIDAK bisa dikembalikan ke
-        "Belum Diproses" — begitu diproses, tombol aksinya hilang.
+        Keputusan bisa dibatalkan, tapi tidak dari sisi dosen: entri yang sudah
+        diproses kehilangan tombol aksinya sampai MAHASISWA mengedit entri itu
+        dari akunnya — barulah statusnya kembali "Belum Diproses".
         """
         status = 1 if setuju else -1
         parts = self._multipart({"_method": "PUT"}, None, None)

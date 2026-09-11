@@ -123,9 +123,10 @@ lompat halaman.
 - **Tab Kegiatan & Keuangan**, pratinjau nota/berkas, durasi + bar capaian, total rupiah.
 - **Pemilih tim** bila dosen mendampingi lebih dari satu usulan.
 
-> Keputusan validasi **tidak bisa dibatalkan** di Simbelmawa — begitu entri diproses,
-> tombol aksinya hilang dan tak ada jalan kembali ke "Belum Diproses". Karena itu tiap
-> aksi (terutama massal) minta konfirmasi yang menyebut jumlahnya.
+> Keputusan validasi bisa dibatalkan, tapi **tidak dari sisi dosen**: entri yang sudah
+> diproses kehilangan tombol aksinya sampai **mahasiswa mengedit entri itu** dari akunnya,
+> barulah statusnya balik ke "Belum Diproses". Karena butuh orang lain untuk membatalkan,
+> tiap aksi (terutama massal) tetap minta konfirmasi yang menyebut jumlahnya.
 
 ## Jalankan via CLI / cron
 

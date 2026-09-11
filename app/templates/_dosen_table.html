@@ -65,7 +65,7 @@
             hx-vals='{"setuju":"1","scope":"pending"}'
             hx-target="#dosen-table" hx-swap="outerHTML"
             hx-indicator="#dbusy" hx-disabled-elt="#dosen-table .dbar button"
-            hx-confirm="Setujui SEMUA {{ counts.pending }} entri yang belum diproses? Di Simbelmawa keputusan ini tidak bisa dibatalkan.">
+            hx-confirm="Setujui SEMUA {{ counts.pending }} entri yang belum diproses? Untuk mengembalikannya, mahasiswa harus mengedit entri itu dulu dari akunnya.">
       ✓ Setujui semua <span class="badge">{{ counts.pending }}</span></button>
 
     <button type="button" class="btn ghost sm"
@@ -138,7 +138,7 @@
       b.disabled = picked === 0;
       b.setAttribute('hx-confirm',
         b.dataset.confirmVerb + ' ' + picked + ' entri terpilih? ' +
-        'Di Simbelmawa keputusan ini tidak bisa dibatalkan.');
+        'Untuk mengembalikannya, mahasiswa harus mengedit entri itu dulu dari akunnya.');
     });
   }
 
