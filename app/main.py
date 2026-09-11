@@ -29,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from app import ai, pdfview
+from app import ai, dosen as dosenmod, pdfview
 from app.auth import AuthManager, color_for, initials, load_secret_key
 from simbelmawa import (
     AuthError,
@@ -75,6 +75,11 @@ templates = Jinja2Templates(directory=str(ROOT / "app" / "templates"))
 store = Store(DATA_DIR / "simbelmawa.db")
 store.seed_members()
 auth = AuthManager(store, SECRET_KEY)
+review = dosenmod.DosenReview()
+
+# Layar yang boleh dibuka akun dosen. Dosen tak punya akses endpoint /mahasiswa
+# (Simbelmawa balas 401), jadi layar pengisian logbook memang bukan untuk dia.
+DOSEN_PATHS = ("/dosen", "/logout", "/theme", "/use-project", "/healthz")
 
 
 @app.middleware("http")
@@ -91,6 +96,11 @@ async def _gate(request: Request, call_next):
         if request.method == "GET":
             return RedirectResponse("/login")
         return Response("Perlu login Simbelmawa", status_code=401)
+    if auth.is_dosen(username) and not request.url.path.startswith(DOSEN_PATHS):
+        # Akun dosen mendarat langsung di layar validasinya.
+        if request.method == "GET":
+            return RedirectResponse("/dosen")
+        return Response("Layar ini untuk akun mahasiswa.", status_code=403)
     return await call_next(request)
 
 
@@ -136,9 +146,10 @@ def _me(request: Request) -> dict:
         nama = acc["nama"] or acc["username"]
         return {"id": acc["username"], "name": nama, "role": acc["peran"] or "",
                 "initials": initials(nama), "color": acc["color"],
-                "maintainer": acc["maintainer"], "nomor": acc["nomor"] or ""}
+                "maintainer": acc["maintainer"], "nomor": acc["nomor"] or "",
+                "is_dosen": auth.is_dosen(acc["username"])}
     return {"id": "", "name": "—", "role": "", "initials": "?",
-            "color": "#3B5BDB", "maintainer": 0, "nomor": ""}
+            "color": "#3B5BDB", "maintainer": 0, "nomor": "", "is_dosen": False}
 
 
 def _roster_rows(request: Request) -> list[dict]:
@@ -213,6 +224,7 @@ def _shell(request: Request, screen: str, **extra) -> dict:
         "total_pending": kc["pending"] + uc["pending"],
         "arsip_pending": len(store.list_arsip(idu, processed=False)),
         "ai_label": ai.provider_label(), "ai_live": ai.is_live(),
+        "is_dosen": bool(me.get("is_dosen")),
         "flash": request.session.pop("flash", None),
     }
     base.update(extra)
@@ -257,7 +269,9 @@ def login_submit(request: Request, username: str = Form(...),
     request.session["username"] = acc["username"]
     request.session.pop("project", None)  # mulai dari proyek default akun ini
     _set_flash(request, f"Halo {acc['nama'] or acc['username']} 👋 — masuk sebagai {acc['peran'] or 'anggota'}")
-    return RedirectResponse("/", status_code=303)
+    # Dosen mendarat di papan validasinya, mahasiswa di dashboard tim.
+    return RedirectResponse("/dosen" if auth.is_dosen(acc["username"]) else "/",
+                            status_code=303)
 
 
 @app.post("/logout")
@@ -278,7 +292,131 @@ def toggle_theme(request: Request):
 @app.post("/use-project")
 def use_project(request: Request, id_usulan: str = Form(...)):
     request.session["project"] = id_usulan
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/dosen" if _is_dosen(request) else "/", status_code=303)
+
+
+# ============================================================== MODE DOSEN
+# Layar validasi logbook untuk dosen pendamping. Menggantikan tabel resmi yang
+# tombol "Setujui/Tolak Semua"-nya mati dan yang melempar balik ke halaman 1
+# setiap kali satu baris divalidasi (lihat app/dosen.py).
+JENIS_DOSEN = ("kegiatan", "keuangan")
+
+
+def _is_dosen(request: Request) -> bool:
+    return auth.is_dosen(request.session.get("username"))
+
+
+def _dosen_view(request: Request, jenis: str, force: bool = False) -> dict:
+    """Data satu tab (kegiatan/keuangan) untuk proyek bimbingan yang aktif."""
+    username = request.session.get("username")
+    client = get_client(request)
+    proj = _active_project(request)
+    idu = proj["id_usulan"]
+    kosong = {"rows": [], "counts": {"pending": 0, "ok": 0, "no": 0}, "total": 0,
+              "pending_ids": [], "jadwal_pesan": "", "aktif": False, "error": None}
+    if not client or idu == "DEMO":
+        return {**kosong, "jenis": jenis, "id_usulan": idu}
+    try:
+        data = review.view(client, username, jenis, idu, force=force)
+    except SimbelmawaError as e:
+        return {**kosong, "jenis": jenis, "id_usulan": idu, "error": str(e)}
+    return {**data, "jenis": jenis, "id_usulan": idu, "error": None}
+
+
+def _dosen_ctx(request: Request, jenis: str, force: bool = False) -> dict:
+    # `view` sudah membawa 'jenis' & 'id_usulan'; jangan kirim ulang.
+    return _shell(request, "dosen", **_dosen_view(request, jenis, force=force))
+
+
+@app.get("/dosen", response_class=HTMLResponse)
+def dosen_page(request: Request, jenis: str = "kegiatan", refresh: int = 0):
+    if not _is_dosen(request):
+        return RedirectResponse("/")
+    if jenis not in JENIS_DOSEN:
+        jenis = "kegiatan"
+    return templates.TemplateResponse(
+        "dosen.html", _dosen_ctx(request, jenis, force=bool(refresh)))
+
+
+@app.get("/dosen/tabel", response_class=HTMLResponse)
+def dosen_table(request: Request, jenis: str = "kegiatan", refresh: int = 0):
+    """Fragmen tabel (ganti tab / tarik ulang) tanpa memuat ulang halaman."""
+    if not _is_dosen(request):
+        return Response("Bukan akun dosen", status_code=403)
+    if jenis not in JENIS_DOSEN:
+        jenis = "kegiatan"
+    return templates.TemplateResponse(
+        "_dosen_table.html", _dosen_ctx(request, jenis, force=bool(refresh)))
+
+
+@app.post("/dosen/{jenis}/{entry_id}/validasi", response_class=HTMLResponse)
+def dosen_validasi(request: Request, jenis: str, entry_id: str,
+                   setuju: str = Form(...)):
+    """Setujui/tolak SATU entri; balasannya cuma baris itu (tak pindah halaman)."""
+    if not _is_dosen(request):
+        return Response("Bukan akun dosen", status_code=403)
+    if jenis not in JENIS_DOSEN:
+        return Response("Jenis logbook tak dikenal", status_code=400)
+    client = get_client(request)
+    if not client:
+        return Response("Sesi Simbelmawa berakhir", status_code=401)
+    username = request.session.get("username")
+    idu = _active_project(request)["id_usulan"]
+    ya = setuju == "1"
+    try:
+        review.validasi(client, username, jenis, idu, entry_id, ya)
+    except SimbelmawaError as e:
+        return Response(f"Gagal: {e}", status_code=502)
+    view = _dosen_view(request, jenis)
+    row = next((r for r in view["rows"] if r["id"] == entry_id), None)
+    if row is None:      # entri hilang dari server -> minta klien tarik ulang
+        return Response(status_code=204, headers={"HX-Refresh": "true"})
+    # Hanya baris itu yang ditukar — posisi gulir & filter dosen tetap utuh.
+    # Papan skor disegarkan lewat event kecil di HX-Trigger, bukan reload tabel.
+    ctx = {"request": request, "r": row, "jenis": jenis, "id_usulan": idu}
+    trigger = json.dumps({
+        "dosen-tally": {**view["counts"], "total": view["total"]},
+        "show-toast": {"msg": f"Entri {'disetujui' if ya else 'ditolak'}."},
+    })
+    return templates.TemplateResponse("_dosen_row.html", ctx,
+                                      headers={"HX-Trigger": trigger})
+
+
+@app.post("/dosen/{jenis}/bulk", response_class=HTMLResponse)
+async def dosen_bulk(request: Request, jenis: str):
+    """Setujui/tolak banyak entri sekaligus — versi yang benar-benar berfungsi.
+
+    `scope=pending` memproses semua entri yang belum diproses (lintas "halaman",
+    karena di sini tak ada halaman); selain itu yang dipakai adalah id tercentang.
+    """
+    if not _is_dosen(request):
+        return Response("Bukan akun dosen", status_code=403)
+    if jenis not in JENIS_DOSEN:
+        return Response("Jenis logbook tak dikenal", status_code=400)
+    client = get_client(request)
+    if not client:
+        return Response("Sesi Simbelmawa berakhir", status_code=401)
+    form = await request.form()
+    ya = form.get("setuju") == "1"
+    username = request.session.get("username")
+    idu = _active_project(request)["id_usulan"]
+    sebelum = _dosen_view(request, jenis)
+    if form.get("scope") == "pending":
+        ids = list(sebelum["pending_ids"])
+    else:
+        sah = {r["id"] for r in sebelum["rows"] if r["pending"]}
+        ids = [i for i in form.getlist("ids") if i in sah]
+    if not ids:
+        ctx = _dosen_ctx(request, jenis)
+        return templates.TemplateResponse(
+            "_dosen_table.html", ctx,
+            headers={"HX-Trigger": json.dumps(
+                {"show-toast": {"msg": "Tidak ada entri yang dipilih."}})})
+    res = review.validasi_banyak(client, username, jenis, idu, ids, ya)
+    ctx = _dosen_ctx(request, jenis)
+    return templates.TemplateResponse(
+        "_dosen_table.html", ctx,
+        headers={"HX-Trigger": json.dumps({"show-toast": {"msg": res.pesan()}})})
 
 
 # --------------------------------------------------------------- DASHBOARD

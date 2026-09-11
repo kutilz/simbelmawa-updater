@@ -19,6 +19,7 @@ tanpa npm/build — Jinja + HTMX saja.
 - **AI (opsional, Gemini)** — "Baca nota" mengekstrak item/harga/qty dari struk; autofill draft kegiatan. Hasil AI **selalu** ditandai *perlu review* dan tak pernah ditulis langsung ke server.
 - **Anggota** — kelola tim, pilih "kamu masuk sebagai siapa", pilih proyek aktif.
 - **Sinkron Simbelmawa** — push antrian pending, tarik (pull) entri server, hapus entri server.
+- **Mode dosen** — akun dosen pendamping masuk ke papan validasi sendiri: semua entri dalam satu daftar (tanpa paginasi), filter status, setujui/tolak per baris tanpa kehilangan posisi, dan aksi massal yang benar-benar berfungsi.
 
 ## Arsitektur
 
@@ -42,10 +43,24 @@ cp .env.example .env      # lalu isi username & password
 
 ## Jalankan UI web
 
+Jalankan lewat **interpreter venv**, jangan `uvicorn` global:
+
 ```bash
-uvicorn app.main:app --reload
+# Windows (PowerShell)
+.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+
+# Linux / macOS
+./.venv/bin/python -m uvicorn app.main:app --reload
+
 # buka http://127.0.0.1:8000
 ```
+
+> Kalau `uvicorn` global yang terpanggil, kamu akan kena
+> `TypeError: Router.__init__() got an unexpected keyword argument 'on_startup'`.
+> Itu bukan bug aplikasi: FastAPI 0.115 butuh `starlette<0.42`, sementara Python
+> global biasanya sudah punya starlette 1.x. `requirements.txt` sudah mem-pin
+> rentang yang benar — pastikan saja venv-nya yang dipakai. Produksi aman karena
+> systemd memanggil `$APP_DIR/.venv/bin/uvicorn` secara eksplisit.
 
 Login web sekarang **multi-akun**: tiap anggota masuk dengan **akun Simbelmawa-nya
 sendiri** di halaman `/login`. Nama & peran (Ketua/Anggota) **diambil otomatis dari
@@ -71,6 +86,46 @@ Isi `GEMINI_API_KEY` di `.env` (gratis di <https://aistudio.google.com/apikey>) 
 ekstraksi nota & draft kegiatan dengan Gemini. **Tanpa kunci**, fitur tetap berfungsi
 dengan tebakan heuristik lokal (akurasi rendah, ditandai keyakinan kecil) sehingga UI
 bisa didemokan offline. AI tidak butuh dependency tambahan (pakai `httpx`).
+
+## Mode dosen (validasi logbook)
+
+Login dengan **akun dosen pendamping** (NIDN) otomatis membuka papan validasi di
+`/dosen`; akun mahasiswa tetap masuk ke dashboard tim seperti biasa. Jenis akun
+dibaca dari Simbelmawa sendiri (`GET /user` → `active_perans[].kd_kelompok_peran`,
+`"DP"` = dosen), bukan dari pengaturan lokal — jadi tak ada yang perlu dicentang.
+
+Kedua peran tidak saling tembus: Simbelmawa membalas 401 kalau dosen menyentuh
+endpoint `/mahasiswa`, jadi aplikasi ikut mengunci layar pengisian untuk dosen dan
+layar validasi untuk mahasiswa.
+
+### Kenapa tidak pakai UI resmi saja
+
+Papan ini ada karena tabel validasi di SPA resmi punya dua cacat yang bikin kerja
+dosen lambat (keduanya terbaca langsung di bundel `/v2` mereka):
+
+| Masalah di UI resmi | Di sini |
+| --- | --- |
+| Tombol **"Setujui Semua"** dirender tanpa handler `onClick` sama sekali — diklik, tak terjadi apa-apa. **"Tolak Semua"** hanya menutup panel. | Aksi massal benar-benar memanggil API satu per satu lalu melaporkan berapa yang berhasil/gagal. |
+| Tabel dipaginasi 10 baris dan **selalu balik ke halaman 1** tiap kali satu entri divalidasi (`X(0, z)` setelah sukses). Dosen yang bekerja di halaman 4 harus menavigasi ulang tiap klik. | Semua halaman digabung jadi **satu daftar**. Validasi satu baris hanya menukar baris itu — posisi gulir, filter, dan pilihan tetap utuh. |
+
+Server memaksa `per_page=10` (parameter `per_page` diabaikan), jadi penggabungan
+halaman dilakukan di sisi backend: `SimbelmawaClient.iter_dosen_entries()` menarik
+semua halaman sekali, `app/dosen.py` menyimpannya sebentar di cache proses lalu
+memperbarui status di tempat setelah tiap keputusan — tak ada refetch, tak ada
+lompat halaman.
+
+### Yang ada di papan
+
+- **Papan skor** Belum diproses / Disetujui / Ditolak / Semua — sekaligus jadi filter.
+- **Pilih banyak** lewat centang, dengan **Setujui/Tolak terpilih** dan **Setujui semua**
+  (jumlahnya ditulis di dialog konfirmasi). Baris yang tersembunyi filter otomatis
+  dilepas centangnya, jadi aksi massal tak pernah menyentuh entri yang tak terlihat.
+- **Tab Kegiatan & Keuangan**, pratinjau nota/berkas, durasi + bar capaian, total rupiah.
+- **Pemilih tim** bila dosen mendampingi lebih dari satu usulan.
+
+> Keputusan validasi **tidak bisa dibatalkan** di Simbelmawa — begitu entri diproses,
+> tombol aksinya hilang dan tak ada jalan kembali ke "Belum Diproses". Karena itu tiap
+> aksi (terutama massal) minta konfirmasi yang menyebut jumlahnya.
 
 ## Jalankan via CLI / cron
 
@@ -109,6 +164,16 @@ Field **kegiatan**: `kegiatan_yg_dilakukan`, `persentase_capaian`,
 
 Field **keuangan**: `keterangan`, `tgl_transaksi` (YYYY-MM-DD), `satuan`,
 `harga_satuan`, `qty`, `total`, `berkas_catatan_keuangan[]`.
+
+### Endpoint dosen
+
+```
+GET  /api/user                                   -> active_perans[].kd_kelompok_peran ("DP")
+GET  /api/dosen/usulan | /api/dosen/logbook-{jenis}
+GET  /api/dosen/logbook-{jenis}/{id_usulan}/isi-logbook?page=N     (per_page dipaksa 10)
+POST /api/dosen/logbook-{jenis}/{id_usulan}/isi-logbook/{entry_id}?status_validasi=1|-1
+     multipart: _method=PUT        (1 = setujui, -1 = tolak)
+```
 
 ## Catatan
 

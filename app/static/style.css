@@ -492,3 +492,132 @@ textarea.cell{ display:block; resize:vertical; min-height:38px; line-height:1.45
   .nf-grid, .nf-grid3{ grid-template-columns:1fr; }
   .flexbar{ flex-direction:column; align-items:stretch; }
 }
+
+/* ==========================================================================
+   MODE DOSEN — papan validasi logbook
+   Pengganti tabel resmi yang dipaginasi 10 baris dan melompat balik ke
+   halaman 1 tiap kali satu entri divalidasi. Di sini semuanya satu daftar:
+   filter status jalan di klien (instan), aksi per-baris hanya menukar
+   barisnya sendiri, aksi massal menukar papannya.
+   ========================================================================== */
+
+.htmx-indicator{ opacity:0; transition:opacity .15s; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator{ opacity:1; }
+.banner.err{ background:var(--err-soft); color:var(--err); }
+.banner.warn{ background:var(--warn-soft); color:var(--warn); }
+.banner b{ font-weight:800; }
+
+/* ------------------------------------------------------------- kartu tim */
+.dteam{ display:flex; align-items:center; gap:18px; flex-wrap:wrap;
+  padding:14px 16px; margin-bottom:16px; }
+.dteam-main{ flex:1; min-width:240px; }
+.dteam-judul{ font-weight:700; font-size:14px; line-height:1.35; }
+.dteam-meta{ display:flex; gap:7px; align-items:center; flex-wrap:wrap;
+  font-size:11.5px; color:var(--text-3); margin-top:4px; }
+.dteam-meta .skema{ color:var(--primary); font-weight:700; letter-spacing:.03em; }
+.dteam-roster{ display:flex; gap:6px; flex-wrap:wrap; }
+.dperson{ display:inline-flex; align-items:center; gap:6px; font-size:11.5px;
+  background:var(--surface-2); border:1px solid var(--border);
+  border-radius:20px; padding:3px 10px 3px 3px; color:var(--text-2); }
+.dperson b{ color:var(--primary); font-weight:700; }
+.dpick{ display:flex; flex-direction:column; gap:4px; }
+.dpick select{ max-width:280px; padding:7px 10px; font:inherit; font-size:12.5px;
+  background:var(--surface); color:var(--text); border:1px solid var(--border);
+  border-radius:9px; }
+
+.dtabs{ margin-bottom:14px; }
+
+/* --------------------------------------------------------------- papan skor */
+.dtally{ display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-bottom:14px; }
+.dstat-card{ appearance:none; text-align:left; cursor:pointer; font:inherit;
+  background:var(--surface); border:1px solid var(--border); border-radius:12px;
+  padding:12px 14px; display:flex; flex-direction:column; gap:2px;
+  transition:border-color .15s, background .15s, box-shadow .15s; }
+.dstat-card:hover{ border-color:var(--border-2); }
+.dstat-card.on{ border-color:var(--primary); background:var(--primary-soft);
+  box-shadow:inset 0 0 0 1px var(--primary); }
+.dstat-card .dnum{ font-size:22px; font-weight:800; line-height:1.1;
+  font-family:'JetBrains Mono',ui-monospace,monospace; }
+.dstat-card .dnum.ok{ color:var(--ok); } .dstat-card .dnum.no{ color:var(--err); }
+.dstat-card .dlab{ font-size:11.5px; color:var(--text-3); font-weight:600; }
+
+/* ------------------------------------------------------------------ toolbar */
+.dbar{ position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:8px;
+  flex-wrap:wrap; background:var(--surface); border:1px solid var(--border);
+  border-radius:12px; padding:9px 12px; margin-bottom:12px; box-shadow:var(--shadow); }
+.dselall{ display:inline-flex; align-items:center; gap:8px; font-size:12.5px;
+  font-weight:600; color:var(--text-2); cursor:pointer; user-select:none; }
+.dselall input{ width:16px; height:16px; accent-color:var(--primary); cursor:pointer; }
+.dbar .spacer{ flex:1; }
+.dbusy{ display:inline-flex; align-items:center; gap:7px; font-size:11.5px;
+  font-weight:600; color:var(--text-3); }
+.dbusy .spin{ width:12px; height:12px; border:2px solid var(--border-2);
+  border-top-color:var(--primary); border-radius:50%; display:inline-block; }
+
+/* -------------------------------------------------------------------- tabel */
+.dtable table{ min-width:940px; }
+.dtable td{ vertical-align:top; padding-top:11px; padding-bottom:11px; }
+.drow{ transition:background .15s; }
+.drow:hover{ background:var(--surface-2); }
+.drow[data-skey="ok"]{ background:color-mix(in srgb, var(--ok-soft) 45%, transparent); }
+.drow[data-skey="no"]{ background:color-mix(in srgb, var(--err-soft) 40%, transparent); }
+
+/* Filter status: murni CSS supaya pergantian terasa instan. */
+.dboard[data-filter="pending"] .drow:not([data-skey="pending"]),
+.dboard[data-filter="ok"]      .drow:not([data-skey="ok"]),
+.dboard[data-filter="no"]      .drow:not([data-skey="no"]){ display:none; }
+
+.dsel{ text-align:center; }
+.dsel .dcheck{ width:16px; height:16px; accent-color:var(--primary); cursor:pointer;
+  margin-top:2px; }
+.ddot{ display:inline-grid; place-items:center; width:19px; height:19px; border-radius:50%;
+  font-size:10px; font-weight:800; }
+.ddot.ok{ background:var(--ok-soft); color:var(--ok); }
+.ddot.no{ background:var(--err-soft); color:var(--err); }
+
+.dtgl{ font-size:12px; color:var(--text-2); white-space:nowrap; }
+.dtext{ font-size:13px; line-height:1.45; }
+.dfacts{ display:flex; gap:10px; flex-wrap:wrap; margin-top:5px; }
+.dfact{ display:inline-flex; align-items:center; gap:5px; font-size:11px;
+  color:var(--text-3); font-weight:600; }
+.dfact.strong{ color:var(--text); font-family:'JetBrains Mono',ui-monospace,monospace; }
+.dfact.warn{ color:var(--warn); }
+.dprog{ display:inline-block; width:46px; height:5px; border-radius:4px;
+  background:var(--surface-3); overflow:hidden; }
+.dprog i{ display:block; height:100%; width:var(--p,0%); background:var(--primary); }
+
+.dberkas{ font-size:11px; }
+.dfile{ display:flex; align-items:center; gap:7px; text-decoration:none;
+  color:var(--text-2); background:var(--surface-2); border:1px solid var(--border);
+  border-radius:8px; padding:3px 8px 3px 3px; margin-bottom:4px; max-width:180px; }
+.dfile:hover{ border-color:var(--primary); color:var(--primary); }
+.dfile img{ width:26px; height:26px; object-fit:cover; border-radius:6px; flex-shrink:0; }
+.dfile-ic{ width:26px; height:26px; display:grid; place-items:center; font-size:14px; flex-shrink:0; }
+.dfile-nm{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dnofile{ font-size:11px; font-style:italic; }
+
+.dakt{ text-align:right; }
+.dbtns{ display:inline-flex; gap:6px; }
+.vbtn{ appearance:none; cursor:pointer; font:inherit; font-size:11.5px; font-weight:700;
+  border-radius:8px; padding:6px 10px; border:1px solid transparent;
+  transition:filter .15s, transform .05s; white-space:nowrap; }
+.vbtn:active{ transform:translateY(1px); }
+.vbtn:hover{ filter:brightness(1.06); }
+.vbtn.ok{ background:var(--ok); color:#fff; }
+/* Hijau tema gelap terlalu terang untuk teks putih — pakai teks gelap. */
+[data-theme="dark"] .vbtn.ok{ color:#06281D; }
+.vbtn.no{ background:var(--err-soft); color:var(--err); border-color:var(--err-soft); }
+.vbtn:disabled{ opacity:.5; cursor:default; }
+.dsudah{ font-size:11px; font-style:italic; }
+
+.dfoot{ font-size:11.5px; margin-top:10px; }
+.dempty{ display:flex; flex-direction:column; align-items:center; gap:6px;
+  text-align:center; padding:48px 20px; background:var(--surface);
+  border:1px dashed var(--border-2); border-radius:13px; font-size:13px; }
+.dempty-ic{ font-size:30px; opacity:.75; }
+.dempty .muted{ font-size:12px; }
+
+@media (max-width:900px){
+  .dtally{ grid-template-columns:repeat(2,1fr); }
+  .dbar{ position:static; }
+}

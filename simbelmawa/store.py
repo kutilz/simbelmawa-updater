@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     nomor TEXT,                        -- nomor_mahasiswa (bagian setelah '-')
     nama TEXT,                         -- nama lengkap dari Simbelmawa
     peran TEXT,                        -- peran dari Simbelmawa (Ketua Kelompok / Anggota N)
+    kelompok TEXT,                     -- kd_kelompok_peran: 'DP' = dosen pendamping, 'MHS' = mahasiswa
     id_personal TEXT,
     prodi TEXT,
     enc_password TEXT,                 -- password terenkripsi (Fernet); NULL bila tak diingat
@@ -186,6 +187,7 @@ class Store:
             ("keuangan", "ai_draft", "INTEGER NOT NULL DEFAULT 0"),
             ("keuangan", "oleh", "TEXT"),
             ("keuangan", "arsip_id", "INTEGER"),
+            ("accounts", "kelompok", "TEXT"),
         ):
             cols = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
             if col not in cols:
@@ -454,16 +456,18 @@ class Store:
                 ("ketua" in (ident.get("peran", "") or "").lower())
         created = existing["created_at"] if existing else self._now()
         self.db.execute(
-            "INSERT INTO accounts (username, nomor, nama, peran, id_personal, prodi, "
+            "INSERT INTO accounts (username, nomor, nama, peran, kelompok, id_personal, prodi, "
             "enc_password, remember, color, maintainer, last_login, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(username) DO UPDATE SET nomor=excluded.nomor, nama=excluded.nama, "
-            "peran=excluded.peran, id_personal=excluded.id_personal, prodi=excluded.prodi, "
+            "peran=excluded.peran, kelompok=excluded.kelompok, "
+            "id_personal=excluded.id_personal, prodi=excluded.prodi, "
             "enc_password=excluded.enc_password, remember=excluded.remember, "
             "color=excluded.color, maintainer=excluded.maintainer, last_login=excluded.last_login",
             (username, ident.get("nomor", ""), ident.get("nama", ""), ident.get("peran", ""),
-             ident.get("id_personal", ""), ident.get("prodi", ""), enc_password,
-             1 if remember else 0, color, 1 if maintainer else 0, self._now(), created),
+             ident.get("kelompok", ""), ident.get("id_personal", ""), ident.get("prodi", ""),
+             enc_password, 1 if remember else 0, color, 1 if maintainer else 0,
+             self._now(), created),
         )
         self.db.commit()
         return self.get_account(username)

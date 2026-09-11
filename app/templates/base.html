@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css?v=7">
+  <link rel="stylesheet" href="/static/style.css?v=8">
   <script>try{if(localStorage.getItem('nav-collapsed')==='1')document.documentElement.classList.add('nav-collapsed');}catch(e){}</script>
   <script src="https://unpkg.com/htmx.org@1.9.12"></script>
   <script src="/static/viewer.js?v=3" defer></script>
@@ -17,11 +17,20 @@
 
   {# ----------------------------------------------------------- SIDEBAR #}
   <aside class="sidebar">
-    <a class="brand" href="/">
+    <a class="brand" href="{{ '/dosen' if is_dosen else '/' }}">
       <span class="logo">P</span>
-      <span><b>PKM Manager</b><br><small>Logbook &amp; Arsip Tim</small></span>
+      <span><b>PKM Manager</b><br><small>{{ 'Mode dosen · validasi' if is_dosen else 'Logbook &amp; Arsip Tim' }}</small></span>
     </a>
     <nav class="nav">
+      {% if is_dosen %}
+      {# Dosen pendamping: memantau & memvalidasi, tidak mengisi logbook.
+         Endpoint /mahasiswa memang tertutup untuk akun ini. #}
+      <div class="label">Pendampingan</div>
+      <a class="navlink {{ 'on' if screen=='dosen' and jenis=='kegiatan' }}" href="/dosen?jenis=kegiatan">
+        {% include "icons/check.svg" %}<span>Logbook Kegiatan</span></a>
+      <a class="navlink {{ 'on' if screen=='dosen' and jenis=='keuangan' }}" href="/dosen?jenis=keuangan">
+        {% include "icons/money.svg" %}<span>Logbook Keuangan</span></a>
+      {% else %}
       <div class="label">Tim</div>
       <a class="navlink {{ 'on' if screen=='dashboard' }}" href="/">
         {% include "icons/grid.svg" %}<span>Dashboard</span></a>
@@ -40,6 +49,7 @@
       <a class="navlink {{ 'on' if screen=='keuangan' }}" href="/keuangan/{{ project.id_usulan }}">
         {% include "icons/money.svg" %}<span>Keuangan</span>
         {% if keu_pending %}<span class="pill">{{ keu_pending }}</span>{% endif %}</a>
+      {% endif %}
     </nav>
     <div class="sidefoot">
       <div class="conn {{ 'ok' if logged_in else 'off' }}">
@@ -75,10 +85,12 @@
         </div>
       </div>
       <div class="spacer"></div>
+      {% if not is_dosen %}
       <form method="post" action="/sync-all">
         <button class="btn primary">{% include "icons/sync.svg" %} Sinkron semua
           <span class="badge">{{ total_pending }}</span></button>
       </form>
+      {% endif %}
       <div class="userbox">
         <div class="who">
           <b>{{ me.name }}</b><br>

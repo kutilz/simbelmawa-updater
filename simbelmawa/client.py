@@ -30,6 +30,15 @@ Kontrak yang sudah divalidasi live:
 
   POST /api/mahasiswa/logbook-{jenis}/{id_usulan}/isi-logbook/{entry_id}
        update -> sama + field _method=PATCH (spoofing ala Laravel)
+
+Akun DOSEN pendamping memakai prefiks berbeda (endpoint /mahasiswa 401 baginya):
+
+  GET  /api/user                       -> active_perans[].kd_kelompok_peran == "DP"
+  GET  /api/dosen/usulan
+  GET  /api/dosen/logbook-{jenis}
+  GET  /api/dosen/logbook-{jenis}/{id_usulan}/isi-logbook?page=N
+  POST /api/dosen/logbook-{jenis}/{id_usulan}/isi-logbook/{entry_id}?status_validasi=1|-1
+       validasi -> multipart _method=PUT
 """
 
 from __future__ import annotations
@@ -86,6 +95,14 @@ def _guess_part(path: str | Path) -> tuple[str, bytes, str]:
         raise SimbelmawaError(f"Berkas tidak ditemukan: {p}")
     ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
     return (p.name, p.read_bytes(), ctype)
+
+
+def _jenis(jenis: str) -> str:
+    """Validasi nama logbook supaya tak ada path yang diselipkan lewat variabel."""
+    j = (jenis or "").strip().lower()
+    if j not in ("kegiatan", "keuangan"):
+        raise SimbelmawaError(f"jenis logbook tak dikenal: {jenis!r}")
+    return j
 
 
 class SimbelmawaClient:
@@ -328,6 +345,88 @@ class SimbelmawaClient:
         return self._request(
             "POST",
             f"/mahasiswa/logbook-keuangan/{id_usulan}/isi-logbook/{entry_id}",
+            files=parts,
+        )
+
+    # ------------------------------------------------------------ identitas
+    def whoami(self) -> dict[str, Any]:
+        """Profil + peran aktif akun (`GET /user`).
+
+        Dipakai untuk membedakan akun mahasiswa dari akun dosen pendamping:
+        `active_perans[].kd_kelompok_peran == "DP"` menandai dosen. Akun dosen
+        tidak boleh menyentuh endpoint /mahasiswa (401) dan sebaliknya.
+        """
+        return self._request("GET", "/user")
+
+    # ---------------------------------------------------------------- dosen
+    # Dosen pendamping memantau & memvalidasi logbook mahasiswa bimbingannya.
+    # Kontrak divalidasi live + dibaca dari SPA resmi (/v2 bundle):
+    #
+    #   GET  /api/dosen/usulan
+    #   GET  /api/dosen/logbook-{jenis}                      -> daftar usulan
+    #   GET  /api/dosen/logbook-{jenis}/{id_usulan}/isi-logbook?page=N
+    #        -> paginasi Laravel, per_page DIPAKSA 10 (parameter per_page diabaikan)
+    #   POST /api/dosen/logbook-{jenis}/{id_usulan}/isi-logbook/{entry_id}
+    #          ?status_validasi=1   (setujui)  | -1 (tolak)
+    #        multipart: _method=PUT   (method-spoofing ala Laravel)
+    #
+    # Setiap entri juga membawa `links.update_status_disetujui` / `..._ditolak`
+    # berisi URL siap pakai; kami tetap menyusun URL sendiri supaya base_url
+    # (mis. saat testing) tetap dihormati.
+
+    def list_dosen_usulan(self) -> list[dict[str, Any]]:
+        """Daftar usulan/proposal yang didampingi dosen ini."""
+        return self._request("GET", "/dosen/usulan").get("data", [])
+
+    def list_dosen_logbook(self, jenis: str) -> list[dict[str, Any]]:
+        """Daftar usulan yang punya logbook `jenis` ('kegiatan' | 'keuangan')."""
+        return self._request("GET", f"/dosen/logbook-{_jenis(jenis)}").get("data", [])
+
+    def get_dosen_entries(self, jenis: str, id_usulan: str, page: int = 1) -> dict[str, Any]:
+        """Satu halaman entri logbook (10 baris) beserta `meta` paginasinya."""
+        return self._request(
+            "GET",
+            f"/dosen/logbook-{_jenis(jenis)}/{id_usulan}/isi-logbook?page={int(page)}",
+        )
+
+    def iter_dosen_entries(self, jenis: str, id_usulan: str,
+                           max_pages: int = 200) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """SEMUA entri lintas halaman + info jadwal.
+
+        Server memaksa 10 baris/halaman, jadi inilah tempat paginasinya
+        diratakan: UI dosen menampilkan satu daftar utuh, bukan 10-per-halaman
+        yang posisinya hilang tiap kali menyetujui satu baris.
+        """
+        out: list[dict[str, Any]] = []
+        info: dict[str, Any] = {}
+        page = 1
+        while page <= max_pages:
+            resp = self.get_dosen_entries(jenis, id_usulan, page=page)
+            out.extend(resp.get("data", []))
+            if not info:
+                info = {
+                    "is_kegiatan_aktif": resp.get("is_kegiatan_aktif"),
+                    "info_jadwal": resp.get("info_jadwal") or {},
+                }
+            last = int((resp.get("meta") or {}).get("last_page", page) or page)
+            if page >= last:
+                break
+            page += 1
+        return out, info
+
+    def set_validasi_dosen(self, jenis: str, id_usulan: str, entry_id: str,
+                           setuju: bool) -> dict[str, Any]:
+        """Setujui (`setuju=True`) atau tolak satu entri logbook mahasiswa.
+
+        Perhatian: di Simbelmawa keputusan ini TIDAK bisa dikembalikan ke
+        "Belum Diproses" — begitu diproses, tombol aksinya hilang.
+        """
+        status = 1 if setuju else -1
+        parts = self._multipart({"_method": "PUT"}, None, None)
+        return self._request(
+            "POST",
+            f"/dosen/logbook-{_jenis(jenis)}/{id_usulan}/isi-logbook/{entry_id}"
+            f"?status_validasi={status}",
             files=parts,
         )
 

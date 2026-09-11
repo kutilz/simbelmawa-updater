@@ -1,0 +1,74 @@
+{# Satu baris validasi. Ditukar sendirian (outerHTML) saat dosen menekan
+   Setujui/Tolak — itulah sebabnya posisi gulir & filter tidak pernah hilang. #}
+<tr id="drow-{{ r.id }}" class="drow" data-skey="{{ r.skey }}">
+  <td class="dsel">
+    {% if r.pending %}
+    <input type="checkbox" class="dcheck" name="ids" value="{{ r.id }}"
+           aria-label="Pilih entri {{ r.tgl }}">
+    {% else %}
+    <span class="ddot {{ 'ok' if r.skey == 'ok' else 'no' }}"
+          title="{{ r.status }}">{{ '✓' if r.skey == 'ok' else '✕' }}</span>
+    {% endif %}
+  </td>
+
+  <td class="dtgl"><span class="mono">{{ r.tgl }}</span></td>
+
+  <td class="djudul">
+    <div class="dtext">{{ r.judul }}</div>
+    <div class="dfacts">
+      {% if jenis == 'kegiatan' %}
+        <span class="dfact">⏱ {{ r.durasi }}</span>
+        <span class="dfact">
+          <span class="dprog" style="--p:{{ r.capaian }}%"><i></i></span>
+          {{ r.capaian }}% capaian
+        </span>
+      {% else %}
+        <span class="dfact">{{ r.qty }} {{ r.satuan }} × {{ r.harga }}</span>
+        <span class="dfact strong">{{ r.total }}</span>
+        {% if not r.ada_bukti %}<span class="dfact warn">tanpa bukti</span>{% endif %}
+      {% endif %}
+    </div>
+  </td>
+
+  <td class="dberkas">
+    {% for b in r.berkas %}
+      <a class="dfile" href="{{ b.url }}" target="_blank" rel="noopener"
+         title="{{ b.nama }} · {{ b.tipe|upper }} {{ b.ukuran }}">
+        {% if b.is_image %}
+          <img src="{{ b.url }}" alt="" loading="lazy">
+        {% else %}
+          <span class="dfile-ic">{{ '📄' if b.tipe == 'pdf' else '📎' }}</span>
+        {% endif %}
+        <span class="dfile-nm">{{ b.nama }}</span>
+      </a>
+    {% else %}
+      <span class="muted dnofile">tak ada berkas</span>
+    {% endfor %}
+  </td>
+
+  <td class="dstat">
+    <span class="chip {{ 'chip-pending' if r.skey == 'pending' else ('chip-synced' if r.skey == 'ok' else 'chip-error') }}">{{ r.status }}</span>
+  </td>
+
+  <td class="dakt">
+    {% if r.pending %}
+    <div class="dbtns">
+      <button type="button" class="vbtn ok"
+              hx-post="/dosen/{{ jenis }}/{{ r.id }}/validasi"
+              hx-vals='{"setuju":"1"}' hx-params="setuju"
+              hx-target="#drow-{{ r.id }}" hx-swap="outerHTML"
+              hx-disabled-elt="closest .dbtns"
+              title="Setujui entri ini">✓ Setuju</button>
+      <button type="button" class="vbtn no"
+              hx-post="/dosen/{{ jenis }}/{{ r.id }}/validasi"
+              hx-vals='{"setuju":"0"}' hx-params="setuju"
+              hx-target="#drow-{{ r.id }}" hx-swap="outerHTML"
+              hx-disabled-elt="closest .dbtns"
+              hx-confirm="Tolak entri ini? Di Simbelmawa keputusan tak bisa dikembalikan ke 'Belum Diproses'."
+              title="Tolak entri ini">✕ Tolak</button>
+    </div>
+    {% else %}
+    <span class="muted dsudah">sudah diproses</span>
+    {% endif %}
+  </td>
+</tr>
