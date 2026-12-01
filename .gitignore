@@ -8,3 +8,6 @@ __pycache__/
 .venv/
 venv/
 .gstack/
+
+# berkas unggahan tim (nota, foto) jangan pernah masuk git
+data/uploads/

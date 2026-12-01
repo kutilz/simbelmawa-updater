@@ -1,5 +1,25 @@
 # PKM Manager — Simbelmawa Logbook & Arsip Tim
 
+**In English:** a team web app for Indonesian student grant teams (PKM) to log their
+activities and spending, then sync them to Simbelmawa, the government reporting portal.
+Members drop photos of receipts; the team lead pulls them into the logbook, where
+**Gemini (default model `gemini-2.0-flash`) reads each receipt into structured line items**
+(item, unit, price, qty, total, date). Every AI result is flagged *needs review* and is
+never written to the server until a person accepts it. FastAPI + Jinja/HTMX + SQLite,
+no front-end build. Deployed on a Google Compute Engine VM behind Caddy (HTTPS), with
+GitHub Actions CD on every push to `master`. Built for and used by a 5-person team.
+The UI is in Indonesian.
+
+<sub>Screenshots below use made-up demo data (`DEMO` project), not a real team.</sub>
+
+| Team dashboard | Expense logbook with receipt queue |
+| --- | --- |
+| ![Team dashboard](docs/screenshots/dashboard.png) | ![Expense logbook](docs/screenshots/keuangan.png) |
+
+![Activity timeline](docs/screenshots/kegiatan.png)
+
+---
+
 Aplikasi tim untuk **mengisi**, **mengarsip**, dan **menyinkronkan** Logbook
 Kegiatan & Keuangan ke [Simbelmawa](https://simbelmawa.kemdiktisaintek.go.id).
 Satu workspace dibagi beberapa anggota: anggota cukup **drop berkas**, satu
